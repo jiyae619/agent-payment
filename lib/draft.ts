@@ -6,6 +6,7 @@ import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { Draft, normalizeDraft } from "./draft-schema.ts";
 import { DRAFT_SYSTEM } from "./draft-prompt.ts";
 import type { Mandate } from "./mandate.ts";
+import { recorded } from "./recording.ts";
 
 // Chosen by the model eval (eval/LOG.md, Round 4): the only model with zero critical errors.
 // High effort (Sonnet 5's default): at medium it wrote brooks.com for "Brooks" (eval/LOG.md, Round 6).
@@ -20,12 +21,15 @@ export async function draftMandate(text: string, now = new Date()): Promise<Mand
   }
   const client = new Anthropic();
 
-  const response = await client.messages.parse({
-    model: MODEL,
-    max_tokens: 16000,
-    output_config: { effort: EFFORT, format: zodOutputFormat(Draft) },
-    system: DRAFT_SYSTEM,
-    messages: [{ role: "user", content: text }],
+  const response = await recorded("draft", { model: MODEL, text }, async () => {
+    const r = await client.messages.parse({
+      model: MODEL,
+      max_tokens: 16000,
+      output_config: { effort: EFFORT, format: zodOutputFormat(Draft) },
+      system: DRAFT_SYSTEM,
+      messages: [{ role: "user", content: text }],
+    });
+    return { stop_reason: r.stop_reason, parsed_output: r.parsed_output };
   });
 
   if (response.stop_reason === "refusal") {

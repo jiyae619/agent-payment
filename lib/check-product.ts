@@ -11,6 +11,7 @@ import { CHECK_SYSTEM, CheckAnswer } from "./check-prompt.ts";
 import type { CheckResult } from "./enforce.ts";
 import type { Pref } from "./mandate.ts";
 import { findPolicy, type Policy } from "./policy.ts";
+import { recorded } from "./recording.ts";
 
 export { isFinalSale, listingText, verify } from "./check-core.ts";
 
@@ -34,12 +35,16 @@ export async function checkProduct(
   const returns = returnsFor(product, policy);
   if (reqs.length === 0) return { checks: [], policy, final_sale, returns };
 
-  const response = await new Anthropic().messages.parse({
-    model: use.model,
-    max_tokens: 16000,
-    output_config: { ...(use.effort ? { effort: use.effort } : {}), format: zodOutputFormat(CheckAnswer) },
-    system: CHECK_SYSTEM,
-    messages: [{ role: "user", content: checkMessage(product, reqs, policy) }],
+  const content = checkMessage(product, reqs, policy);
+  const response = await recorded("check", { use, content }, async () => {
+    const r = await new Anthropic().messages.parse({
+      model: use.model,
+      max_tokens: 16000,
+      output_config: { ...(use.effort ? { effort: use.effort } : {}), format: zodOutputFormat(CheckAnswer) },
+      system: CHECK_SYSTEM,
+      messages: [{ role: "user", content }],
+    });
+    return { stop_reason: r.stop_reason, parsed_output: r.parsed_output, usage: r.usage };
   });
   if (!response.parsed_output) throw new CheckError(`The product check could not be read (stop reason: ${response.stop_reason}).`);
   const usage = { input_tokens: response.usage.input_tokens, output_tokens: response.usage.output_tokens };

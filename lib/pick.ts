@@ -6,6 +6,7 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { acceptPick, optionsForAI, PICK_SYSTEM, PickAnswer, pickMessage, type Candidate, type Pick } from "./pick-core.ts";
+import { recorded } from "./recording.ts";
 
 export type { Candidate, Pick } from "./pick-core.ts";
 
@@ -22,12 +23,16 @@ export async function pick(shopperWords: string, candidates: Candidate[], quanti
   const { options, codePick } = optionsForAI(candidates);
   if (codePick) return codePick;
 
-  const response = await new Anthropic().messages.parse({
-    model: use.model,
-    max_tokens: 4000,
-    output_config: { ...(use.effort ? { effort: use.effort } : {}), format: zodOutputFormat(PickAnswer) },
-    system: PICK_SYSTEM,
-    messages: [{ role: "user", content: pickMessage(shopperWords, options, quantity) }],
+  const content = pickMessage(shopperWords, options, quantity);
+  const response = await recorded("pick", { use, content }, async () => {
+    const r = await new Anthropic().messages.parse({
+      model: use.model,
+      max_tokens: 4000,
+      output_config: { ...(use.effort ? { effort: use.effort } : {}), format: zodOutputFormat(PickAnswer) },
+      system: PICK_SYSTEM,
+      messages: [{ role: "user", content }],
+    });
+    return { parsed_output: r.parsed_output, usage: r.usage };
   });
   const usage = { input_tokens: response.usage.input_tokens, output_tokens: response.usage.output_tokens };
   return { ...acceptPick(options, response.parsed_output ?? null), usage };

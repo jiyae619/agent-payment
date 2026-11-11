@@ -49,3 +49,6 @@ next-env.d.ts
 
 # Model eval results (npm run eval inside ast project start)
 /data/eval/
+
+# Recording mode (lib/recording.ts): saved AI answers and Channel3 results for filming the demo video
+/data/recording/

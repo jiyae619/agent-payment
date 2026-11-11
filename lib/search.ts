@@ -4,6 +4,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { GIFT_CARD, searchChannel3, toCatalogProduct, type CatalogProduct } from "./catalog.ts";
+import { recorded } from "./recording.ts";
 
 export type SearchResult = {
   products: CatalogProduct[];
@@ -22,6 +23,10 @@ export async function searchProducts(
   query: string,
   opts: { maxPrice?: number; limit?: number } = {},
 ): Promise<SearchResult> {
+  return recorded("search", { query, opts }, () => searchLiveFirst(query, opts));
+}
+
+async function searchLiveFirst(query: string, opts: { maxPrice?: number; limit?: number }): Promise<SearchResult> {
   const limit = opts.limit ?? 8;
   const apiKey = process.env.CHANNEL3_API_KEY;
 

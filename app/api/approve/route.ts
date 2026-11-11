@@ -2,6 +2,7 @@ import { ApprovalError, sealApproval } from "@/lib/approval.ts";
 import { isLevel } from "@/lib/guesses.ts";
 import { Mandate } from "@/lib/mandate.ts";
 import { PayPalError, paypal, savedAccountFrom } from "@/lib/paypal.ts";
+import { recordingOn } from "@/lib/recording.ts";
 
 // POST { mandate, level?, vaultSetupToken? } → { approval, mandate, payer }
 // The shopper approves the instructions they just checked.
@@ -37,7 +38,8 @@ export async function POST(request: Request) {
     if (setupToken) {
       const saved = await savedAccountFrom(setupToken);
       vaultId = saved.vaultId;
-      payer = saved.email ? `your PayPal (${saved.email})` : "your PayPal";
+      // Recording mode leaves the email off the screen, so it never ends up in the demo video.
+      payer = saved.email && !recordingOn() ? `your PayPal (${saved.email})` : "your PayPal";
     } else {
       // Confirm the demo account still exists before telling the shopper it's connected.
       await paypal("GET", `/v3/vault/payment-tokens/${encodeURIComponent(demoVault!)}`);

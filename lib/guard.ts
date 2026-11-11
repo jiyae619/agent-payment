@@ -2,6 +2,8 @@
 // operator's key, so a visitor (or a script) can't run them without limit.
 // In memory: it resets when the server restarts, which is fine for one small demo instance.
 
+import { recordingOn } from "./recording.ts";
+
 export const PER_VISITOR_PER_HOUR = 12;
 export const PER_DAY = 300;
 
@@ -19,6 +21,8 @@ export function visitorKey(request: Request): string {
 
 // Counts one AI run. Returns the message to show when the run isn't allowed, or null.
 export function allowRun(key: string, now = Date.now()): string | null {
+  // Local recording mode (lib/recording.ts) replays saved answers, so retakes spend nothing.
+  if (recordingOn()) return null;
   if (now - today.start >= DAY) today = { start: now, n: 0 };
   if (today.n >= PER_DAY) return "The demo has reached today's limit. Please try again tomorrow.";
 
