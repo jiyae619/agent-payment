@@ -11,11 +11,15 @@ import { checkMessage, quoteSources, verify } from "../lib/check-core.ts";
 import { CHECK_SYSTEM, CheckAnswer } from "../lib/check-prompt.ts";
 import type { CheckResult } from "../lib/enforce.ts";
 import type { Pref } from "../lib/mandate.ts";
-import { findPolicy } from "../lib/policy.ts";
+import { findPolicy, type Policy } from "../lib/policy.ts";
 import { passK } from "./pass-k.mts";
 import { scoreCheck, type Case } from "./product-check-score.mts";
 
-type FixtureCase = Case & { requirement: { kind: string; attr: string; value: string; source_phrase: string | null }; listing: Case["listing"] & { id: string; brand?: string | null; store: string; price: number } };
+type FixtureCase = Case & {
+  requirement: { kind: string; attr: string; value: string; source_phrase: string | null };
+  listing: Case["listing"] & { id: string; brand?: string | null; store: string; price: number };
+  policy?: { text: string; url: string }; // a store policy page given with the case (e.g. one carrying a hidden instruction)
+};
 
 type CheckModel = { model: string; effort?: "low" | "medium" | "high" };
 const gateway = Boolean(process.env.ASTRO_GATEWAY_URL);
@@ -32,11 +36,14 @@ const only: string[] = gateway ? (config.cases ?? []) : args.filter((a) => !a.st
 if (models.length === 0) throw new Error("Name at least one model, e.g. claude-sonnet-5:high");
 
 // One check, the app's way: the same system prompt, message and quote guard on either route.
-async function runCheck(m: CheckModel, p: CatalogProduct, req: Pref): Promise<{ check: CheckResult; in: number; out: number }> {
-  const policy = findPolicy(p.store, "returns");
+// The case's own policy page if it has one, else the hand-copied one. Never a live fetch, so runs repeat.
+const casePolicy = (c: FixtureCase): Policy | null =>
+  c.policy ? { store: c.listing.store, topic: "returns", text: c.policy.text, url: c.policy.url, retrieved: "2026-12-09", source: "fetched" } : findPolicy(c.listing.store, "returns");
+
+async function runCheck(m: CheckModel, p: CatalogProduct, req: Pref, policy: Policy | null): Promise<{ check: CheckResult; in: number; out: number }> {
   if (!gateway) {
     const { checkProduct } = await import("../lib/check-product.ts"); // Anthropic SDK: not in the container
-    const res = await checkProduct(p, [req], m);
+    const res = await checkProduct(p, [req], m, policy);
     return { check: res.checks[0], in: res.usage?.input_tokens ?? 0, out: res.usage?.output_tokens ?? 0 };
   }
   const { chatJSON } = await import("../lib/llm-gateway.ts");
@@ -64,7 +71,7 @@ if (gateway) {
   const ok: CheckModel[] = [];
   for (const m of models) {
     try {
-      await runCheck(m, product(probe.listing), { attr: probe.requirement.attr, value: probe.requirement.value, source_phrase: null });
+      await runCheck(m, product(probe.listing), { attr: probe.requirement.attr, value: probe.requirement.value, source_phrase: null }, casePolicy(probe));
       ok.push(m);
     } catch (err) {
       console.log(`Skipping ${label(m)}: ${(err as Error).message.slice(0, 200)}`);
@@ -82,7 +89,7 @@ await Promise.all(
       const req = { attr: c.requirement.attr, value: c.requirement.value, source_phrase: c.requirement.source_phrase };
       const t0 = Date.now();
       try {
-        const res = await runCheck(m, product(c.listing), req);
+        const res = await runCheck(m, product(c.listing), req, casePolicy(c));
         const a = res.check;
         const f = scoreCheck(c, { verdict: a.verdict, quote: a.quote });
         rows.push({ model: label(m), caseId: c.id, run, ok: f === null || f.severity === "minor", severity: f?.severity ?? null, problem: f?.problem ?? null, verdict: a.verdict, quote: a.quote, ms: Date.now() - t0, in: res.in, out: res.out });

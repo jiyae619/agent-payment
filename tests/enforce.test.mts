@@ -178,10 +178,11 @@ test("a final-sale item asks first", () => {
   assert.deepEqual(askRules(decide(mandate(), proposal({ final_sale: true }), ctx())), ["final_sale"]);
 });
 
-test("it asks before anything that can't be undone: a no-return kind of item, or no return policy found", () => {
+test("it asks before anything that can't be undone: a no-return kind of item, no return policy found, or a policy with no return window", () => {
   // A purchase nobody can return is the one mistake a refund can't fix, so the shopper decides.
   assert.deepEqual(askRules(decide(mandate(), proposal({ returns: "kind" }), ctx())), ["cant_undo"]);
   assert.deepEqual(askRules(decide(mandate(), proposal({ returns: "not_found" }), ctx())), ["cant_undo"]);
+  assert.deepEqual(askRules(decide(mandate(), proposal({ returns: "unclear" }), ctx())), ["cant_undo"]);
   assert.equal(decide(mandate(), proposal({ returns: "listing" }), ctx()).action, "capture");
   assert.equal(decide(mandate(), proposal({ returns: "policy" }), ctx()).action, "capture");
 });

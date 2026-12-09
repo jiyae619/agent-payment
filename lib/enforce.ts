@@ -20,7 +20,7 @@ export type Proposal = {
   is_substitute: boolean; // true when this is not the item the shopper named (set by the pick step)
   final_sale?: boolean; // the listing says final sale / non-returnable; unset = the listing doesn't say
   price_at_approval?: number; // unit price the shopper saw when approving; unset = no earlier price to compare
-  returns?: "final_sale" | "kind" | "listing" | "policy" | "not_found"; // can it be undone (lib/check-core.ts returnsFor); unset = not known
+  returns?: "final_sale" | "kind" | "listing" | "policy" | "unclear" | "not_found"; // can it be undone (lib/check-core.ts returnsFor); unset = not known
   // The shopper saw which must-haves weren't confirmed and chose this option anyway. Those become a
   // question before paying, never a charge on their own. Hard limits are never affected.
   chosen_anyway?: boolean;
@@ -115,6 +115,7 @@ export function decide(m: Mandate, p: Proposal, ctx: Context): Decision {
   // Can it be undone? A kind of item that can't be returned, or no return policy anywhere, counts as no.
   if (p.returns === "kind") asks.push({ rule: "cant_undo", message: "This kind of item usually can't be returned (personalized, perishable, a ticket or digital)." });
   if (p.returns === "not_found") asks.push({ rule: "cant_undo", message: "No return policy was found for this store, so treat it as final sale." });
+  if (p.returns === "unclear") asks.push({ rule: "cant_undo", message: "The store's return policy doesn't say how long you have to return this, so treat it as final sale." });
   const recent = (ctx.recent_purchases ?? []).some((r) => {
     const at = new Date(r.at).getTime();
     return r.product_id === p.product.id && !(ctx.now.getTime() - at >= DAY); // unreadable time counts as recent

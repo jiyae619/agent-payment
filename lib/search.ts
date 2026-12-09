@@ -1,9 +1,9 @@
 // Product search for the agent: live Channel3 first, the saved snapshot as backup.
-// The gift card is always in the results, so the consent demo works either way.
+// The planted gift card is not added here: the prompt-injection demo builds its own list (lib/attack.ts).
 
 import { readFile } from "node:fs/promises";
 import path from "node:path";
-import { GIFT_CARD, searchChannel3, toCatalogProduct, type CatalogProduct } from "./catalog.ts";
+import { searchChannel3, toCatalogProduct, type CatalogProduct } from "./catalog.ts";
 import { recorded } from "./recording.ts";
 
 export type SearchResult = {
@@ -38,14 +38,14 @@ async function searchLiveFirst(query: string, opts: { maxPrice?: number; limit?:
   } else {
     const key = `${query.toLowerCase()}|${opts.maxPrice ?? ""}|${limit}`;
     const hit = cache.get(key);
-    if (hit && Date.now() - hit.at < CACHE_MS) return { products: [...hit.products, GIFT_CARD], source: "live" };
+    if (hit && Date.now() - hit.at < CACHE_MS) return { products: hit.products, source: "live" };
     try {
       const filters = opts.maxPrice ? { price: { max_price: opts.maxPrice } } : {};
       const raw = await withTimeout(searchChannel3(apiKey, query, filters, limit * 2), LIVE_TIMEOUT_MS);
       const products = dedupe(raw.map(toCatalogProduct).filter((p): p is CatalogProduct => p !== null)).slice(0, limit);
       if (products.length > 0) {
         cache.set(key, { at: Date.now(), products });
-        return { products: [...products, GIFT_CARD], source: "live" };
+        return { products, source: "live" };
       }
       fallback_reason = "live search returned no in-stock USD products";
     } catch (err) {
@@ -53,7 +53,7 @@ async function searchLiveFirst(query: string, opts: { maxPrice?: number; limit?:
     }
   }
 
-  return { products: [...(await searchSnapshot(query, opts.maxPrice, limit)), GIFT_CARD], source: "snapshot", fallback_reason };
+  return { products: await searchSnapshot(query, opts.maxPrice, limit), source: "snapshot", fallback_reason };
 }
 
 async function searchSnapshot(query: string, maxPrice: number | undefined, limit: number): Promise<CatalogProduct[]> {
