@@ -5,7 +5,8 @@
 // "why" sentence is the only AI-written text on these screens, and it is tagged as such.
 
 import Link from "next/link";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { flushSync } from "react-dom";
 import type { CatalogProduct } from "@/lib/catalog.ts";
 import type { CheckResult, Decision } from "@/lib/enforce.ts";
 import type { Policy } from "@/lib/policy.ts";
@@ -17,7 +18,8 @@ import type { RunSnapshot } from "./panels";
 type Step = { step: string; text: string; count?: number };
 // The live shelf: what the agent found, and what happened to each item as it shopped.
 type ShelfItem = { id: string; title: string; price: number; store: string; image: string | null };
-type Shelf = { items: ShelfItem[]; kept?: string[]; dropped?: Record<string, string>; checked: Record<string, { ok: number; of: number }>; picked?: string };
+// collapsed: the set-aside items have left the grid; lined: the options about to be shown.
+type Shelf = { items: ShelfItem[]; kept?: string[]; dropped?: Record<string, string>; checked: Record<string, { ok: number; of: number }>; picked?: string; collapsed?: boolean; lined?: string[] };
 const NO_SHELF: Shelf = { items: [], checked: {} };
 type Option = { wont_pass?: string[]; can_choose_anyway?: boolean; product: CatalogProduct; checks: CheckResult[]; policy: Policy | null; returns?: Returns; total: number; total_line: string | null };
 type ShopResult = {
@@ -51,6 +53,33 @@ const STAGES: Step[] = [
   { step: "check", text: "Check the listings" },
   { step: "pick", text: "Line up your options" },
 ];
+
+// How long each real event stays on screen before the next one is shown. The server sends events
+// as soon as they happen; with cached answers a whole run takes a few hundred ms, which reads as a
+// glitch. Events are never invented or reordered, only spaced out, and a slow run isn't delayed.
+const HOLD = { search: 700, filter: 500, collapse: 450, check: 300, item: 140, pick: 350, lineUp: 900 } as const;
+
+// A product's name for the browser's view transitions: the same name on a shelf tile and on its
+// option card lets the photo travel from one to the other.
+const vt = (kind: string, id: string) => `${kind}-${id.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+
+// Applies a state change as a view transition (items glide to their new places) where the browser
+// supports it and the shopper hasn't asked for reduced motion; otherwise just applies it.
+function morph(update: () => void) {
+  if (typeof document.startViewTransition !== "function" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return update();
+  document.startViewTransition(() => flushSync(update));
+}
+
+// Keeps the shopper's card in view: scrolls to its top only if it is cut off or far down the screen.
+function keepCardInView() {
+  const card = document.querySelector(".shopper");
+  if (!card) return;
+  const top = card.getBoundingClientRect().top;
+  if (top < 0 || top > window.innerHeight * 0.35) {
+    const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    card.scrollIntoView({ block: "start", behavior: reduce ? "auto" : "smooth" });
+  }
+}
 
 const money = (n: number) => `$${Number.isInteger(n) ? n : n.toFixed(2)}`;
 
@@ -95,10 +124,52 @@ export default function Shopping({ approval, request, item, onEdit, onStage, onS
   const [options, setOptions] = useState<ShopResult | null>(null);
   const controller = useRef<AbortController | null>(null);
   const started = useRef(false);
+  const timers = useRef<number[]>([]);
+  const nextAt = useRef(0);
+
+  // Shows an event no sooner than the previous one's hold time, in the order it arrived.
+  function later(show: () => void, hold: number) {
+    const now = performance.now();
+    const at = Math.max(now, nextAt.current);
+    nextAt.current = at + hold;
+    timers.current.push(window.setTimeout(show, at - now));
+  }
+  function clearPaced() {
+    timers.current.forEach((t) => clearTimeout(t));
+    timers.current = [];
+    nextAt.current = 0;
+  }
+  useEffect(() => () => clearPaced(), []);
+
+  // The final result. With options, the shelf first marks the ones lined up and holds a beat,
+  // then the options take its place (their photos glide over from the shelf).
+  function showResult(r: ShopResult) {
+    if (r.outcome === "choose" && r.options?.length) {
+      const ids = r.options.map((o) => o.product.id);
+      // Scrolling now, during the beat, lets the photos land where the shopper is looking.
+      later(() => {
+        setShelf((sh) => ({ ...sh, lined: ids }));
+        keepCardInView();
+      }, HOLD.lineUp);
+    }
+    later(() => morph(() => {
+      setResult(r);
+      setRunning(false);
+    }), 0);
+  }
+
+  // Stop also cancels screens still waiting to be shown, if the server had already finished.
+  function stop() {
+    controller.current?.abort();
+    clearPaced();
+    setResult({ outcome: "stopped" });
+    setRunning(false);
+  }
 
   async function run() {
     const ctrl = new AbortController();
     controller.current = ctrl;
+    clearPaced();
     setSteps([]);
     setShelf(NO_SHELF);
     setResult(null);
@@ -108,6 +179,7 @@ export default function Shopping({ approval, request, item, onEdit, onStage, onS
       if (!res.ok || !res.body) {
         const data = await res.json().catch(() => ({}));
         setResult({ error: data.error ?? "Something went wrong. Nothing was charged.", retry: res.status >= 500 });
+        setRunning(false);
         return;
       }
       const reader = res.body.getReader();
@@ -123,22 +195,27 @@ export default function Shopping({ approval, request, item, onEdit, onStage, onS
           if (!line) continue;
           const event = JSON.parse(line);
           if (event.type === "step") {
-            setSteps((s) => [...s, event]);
-            if (event.items) setShelf((sh) => ({ ...sh, items: event.items }));
-            if (event.kept) setShelf((sh) => ({ ...sh, kept: event.kept, dropped: event.dropped }));
-            if (event.step === "pick") setShelf((sh) => ({ ...sh, picked: event.id }));
+            const hold = HOLD[event.step as keyof typeof HOLD] ?? HOLD.check;
+            later(() => {
+              setSteps((s) => [...s, event]);
+              if (event.items) setShelf((sh) => ({ ...sh, items: event.items }));
+              if (event.kept) setShelf((sh) => ({ ...sh, kept: event.kept, dropped: event.dropped }));
+              if (event.step === "pick") setShelf((sh) => ({ ...sh, picked: event.id }));
+            }, hold);
+            // What didn't fit shows its reason for a moment, then steps aside so the rest move up.
+            if (event.kept) later(() => morph(() => setShelf((sh) => ({ ...sh, collapsed: true }))), HOLD.collapse);
           } else if (event.type === "item") {
-            setShelf((sh) => ({ ...sh, checked: { ...sh.checked, [event.id]: { ok: event.ok, of: event.of } } }));
+            later(() => setShelf((sh) => ({ ...sh, checked: { ...sh.checked, [event.id]: { ok: event.ok, of: event.of } } })), HOLD.item);
           } else if (event.type === "result") {
             // An error in the stream means PayPal or the AI didn't answer in time: worth one more try.
-            setResult(event.error && !event.pick ? { ...event, retry: true } : event);
+            showResult(event.error && !event.pick ? { ...event, retry: true } : event);
           }
         }
       }
     } catch {
       // Nothing is ever held while shopping, so a dropped connection or Stop can't leave money held.
+      clearPaced();
       setResult(ctrl.signal.aborted ? { outcome: "stopped" } : { error: "The connection dropped. Nothing was held or charged.", retry: true });
-    } finally {
       setRunning(false);
     }
   }
@@ -167,10 +244,10 @@ export default function Shopping({ approval, request, item, onEdit, onStage, onS
   }
 
   // Tell the page which step this is, for the stepper at the top.
-  const stage: ShopStage = running || !result || result.outcome === "stopped" ? 2 : result.outcome === "choose" ? 3 : result.outcome === "nothing_found" ? 2 : result.outcome === "bought" || (result.outcome === "released" && !result.pending) ? 5 : 4;
+  const stage: ShopStage = running || !result || result.outcome === "stopped" || (result.error && !result.pick) ? 2 : result.outcome === "choose" ? 3 : result.outcome === "nothing_found" ? 2 : result.outcome === "bought" || (result.outcome === "released" && !result.pending) ? 5 : 4;
   useEffect(() => {
     onStage(stage);
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    keepCardInView();
   }, [stage, onStage]);
 
   // Tell the page what this run has done so far, for the PayPal and store panels beside it.
@@ -229,7 +306,11 @@ export default function Shopping({ approval, request, item, onEdit, onStage, onS
 
   if (running || !result) {
     const got = new Map(steps.map((s) => [s.step, s]));
-    const nowIndex = STAGES.findIndex((s) => !got.has(s.step));
+    // "check" arrives when checking starts, the others when their work is done.
+    const last = STAGES.reduce((n, s, i) => (got.has(s.step) ? i : n), -1);
+    const isDone = (i: number) => got.has(STAGES[i].step) && (STAGES[i].step !== "check" || i < last);
+    const nowIndex = STAGES.findIndex((_, i) => !isDone(i));
+    const checking = got.has("check") && !isDone(STAGES.findIndex((s) => s.step === "check"));
     return (
       <section className="sheet" aria-live="polite" aria-labelledby="shop-title">
         <span className="step" id="shop-title">Shopping for you</span>
@@ -238,17 +319,18 @@ export default function Shopping({ approval, request, item, onEdit, onStage, onS
           {STAGES.map((s, i) => {
             const ev = got.get(s.step);
             return (
-              <li key={s.step} className={ev ? "done" : i === nowIndex ? "now" : ""}>
+              <li key={s.step} className={isDone(i) ? "done" : i === nowIndex ? "now" : ""}>
                 <span className="dot" aria-hidden />
                 {ev?.text ?? s.text}
                 {ev?.count !== undefined && <span className="n">{ev.count}</span>}
+                {s.step === "check" && checking && <span className="n">{Object.keys(shelf.checked).length}/{shelf.kept?.length ?? 0}</span>}
               </li>
             );
           })}
         </ol>
         {shelf.items.length > 0 && <ShelfView shelf={shelf} />}
         <p className="sub">Nothing is held yet. You choose before PayPal holds anything.</p>
-        <button type="button" className="btn secondary" onClick={() => controller.current?.abort()}>Stop</button>
+        <button type="button" className="btn secondary" onClick={stop}>Stop</button>
       </section>
     );
   }
@@ -497,29 +579,48 @@ function Done({ result }: { result: ShopResult }) {
 // Watching it shop: every product it found, dimmed with the rule that removed it, then checked,
 // then the one it picked. Plain data from the server; no AI text here.
 function ShelfView({ shelf }: { shelf: Shelf }) {
-  const order = (id: string) => (shelf.picked === id ? 0 : shelf.kept?.includes(id) ? 1 : shelf.dropped?.[id] ? 3 : 2);
-  const items = [...shelf.items].sort((a, b) => order(a.id) - order(b.id));
+  // Tiles keep the order they were found in: moving one in the page would replay its fade-in.
+  // Set-aside tiles leave instead, and the rest glide into the gaps (see morph).
+  const items = shelf.collapsed ? shelf.items.filter((p) => !shelf.dropped?.[p.id]) : shelf.items;
+  const aside = shelf.collapsed ? shelf.items.filter((p) => shelf.dropped?.[p.id]) : [];
   return (
-    <ul className="shelf" aria-label="What it found">
-      {items.map((p) => {
-        const reason = shelf.dropped?.[p.id];
-        const kept = shelf.kept?.includes(p.id);
-        const check = shelf.checked[p.id];
-        const picked = shelf.picked === p.id;
-        const state = picked ? "picked" : reason ? "dropped" : kept ? "kept" : "found";
-        return (
-          <li key={p.id} className={`tile ${state}`}>
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            {p.image ? <img src={p.image} alt="" className="tile-img" loading="lazy" /> : <span className="tile-img" aria-hidden />}
-            <span className="tile-title">{p.title}</span>
-            <span className="tile-meta">{money(p.price)} · {p.store}</span>
-            <span className="tile-status">
-              {picked ? "Picked" : reason ? reason : check ? (check.of ? `${check.ok} of ${check.of} confirmed` : "Listing read") : kept ? "Reading listing…" : ""}
-            </span>
-          </li>
-        );
-      })}
-    </ul>
+    <>
+      <ul className="shelf" aria-label="What it found">
+        {items.map((p, i) => {
+          const reason = shelf.dropped?.[p.id];
+          const kept = shelf.kept?.includes(p.id);
+          const check = shelf.checked[p.id];
+          const picked = shelf.picked === p.id;
+          const lined = shelf.lined?.includes(p.id);
+          const state = picked ? "picked" : lined ? "lined" : reason ? "dropped" : kept ? "kept" : "found";
+          const status = picked ? "Recommended" : lined ? "Lined up" : reason ? reason : check ? (check.of ? `${check.ok} of ${check.of} confirmed` : "Listing read") : kept ? "Reading listing…" : "";
+          return (
+            <li key={p.id} className={`tile ${state}`} style={{ "--i": i, viewTransitionName: vt("tile", p.id) } as CSSProperties}>
+              {p.image ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img src={p.image} alt="" className="tile-img" loading="lazy" style={{ viewTransitionName: vt("photo", p.id) }} />
+              ) : (
+                <span className="tile-img" aria-hidden />
+              )}
+              <span className="tile-title">{p.title}</span>
+              <span className="tile-meta">{money(p.price)} · {p.store}</span>
+              {/* keyed by its text, so each new status eases in */}
+              <span className="tile-status" key={status}>{status}</span>
+            </li>
+          );
+        })}
+      </ul>
+      {aside.length > 0 && (
+        <details className="set-aside">
+          <summary>{aside.length} set aside · why</summary>
+          <ul>
+            {aside.map((p) => (
+              <li key={p.id}>{p.title} <span className="sub">· {shelf.dropped![p.id]}</span></li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </>
   );
 }
 
@@ -545,16 +646,16 @@ function Choose({ result, buying, onBuy, onEdit }: { result: ShopResult; buying:
         <p className="sub">Nothing is held yet. You can still choose one: it will show you what wasn&apos;t confirmed and ask before PayPal charges anything. Or edit your request.</p>
       )}
       <ul className="options">
-        {options.map((o) => {
+        {options.map((o, i) => {
           const blocked = (o.wont_pass?.length ?? 0) > 0;
           const isRec = o.product.id === rec?.id && !blocked;
           return (
-            <li key={o.product.id} className={isRec ? "option rec" : blocked ? "option off" : "option"}>
+            <li key={o.product.id} className={isRec ? "option rec" : blocked ? "option off" : "option"} style={{ "--i": i } as CSSProperties}>
               {isRec && <span className="badge">Recommended</span>}
               <div className="product">
                 {o.product.image ? (
                   // eslint-disable-next-line @next/next/no-img-element
-                  <img className="photo" src={o.product.image} alt={o.product.title} />
+                  <img className="photo" src={o.product.image} alt={o.product.title} style={{ viewTransitionName: vt("photo", o.product.id) }} />
                 ) : (
                   <div className="photo" aria-hidden />
                 )}

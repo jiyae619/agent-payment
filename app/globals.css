@@ -188,6 +188,23 @@ textarea.request { width: 100%; box-sizing: border-box; font: 17px/1.45 var(--fo
 @media (prefers-reduced-motion: reduce) { .tile { animation: none; transition: none; } }
 @media (prefers-reduced-motion: reduce) { .progress li.now .dot { animation: none; } .btn { transition: none; } }
 
+/* Shopping motion (app/shopping.tsx): tiles arrive one after another, each new status eases in,
+   what doesn't fit steps aside, and the options rise in as the shelf hands over to them. */
+.tile { animation-delay: calc(var(--i, 0) * 30ms); }
+.tile-status { animation: status-in 220ms ease-out both; }
+@keyframes status-in { from { opacity: 0; transform: translateY(3px); } }
+.tile.lined { box-shadow: inset 0 0 0 1.5px var(--ok); background: var(--sheet); }
+.tile.lined .tile-status { color: var(--ok); }
+.set-aside summary { cursor: pointer; color: var(--muted); font-size: 14px; }
+.set-aside ul { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; font-size: 13px; }
+.options > li { animation: option-in 260ms cubic-bezier(.2, .8, .2, 1) both; animation-delay: calc(var(--i, 0) * 60ms); }
+@keyframes option-in { from { opacity: 0; transform: translateY(10px); } }
+.shopper { scroll-margin-top: 12px; }
+::view-transition-group(*) { animation-duration: 380ms; animation-timing-function: cubic-bezier(.2, .8, .2, 1); }
+/* The rest of the page only crossfades, and quickly, so two screens' text never overlaps for long. */
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: 180ms; }
+@media (prefers-reduced-motion: reduce) { .tile-status, .options > li { animation: none; } }
+
 details.more summary { cursor: pointer; color: var(--muted); font-size: 15px; }
 details.more dl { display: grid; grid-template-columns: auto 1fr; gap: 4px 14px; font-size: 14px; margin: 10px 0 0; }
 details.more dt { color: var(--muted); } details.more dd { margin: 0; font-family: var(--font-mono), monospace; overflow-wrap: anywhere; }
