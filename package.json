@@ -17,7 +17,8 @@
     "eval-pick": "node --env-file=.env.local scripts/eval-pick.mts",
     "feedback": "node scripts/feedback-to-cases.mts",
     "demo-check": "node --env-file=.env.local scripts/demo-check.mts",
-    "register-webhook": "node --env-file=.env.local scripts/register-webhook.mts"
+    "register-webhook": "node --env-file=.env.local scripts/register-webhook.mts",
+    "eval-terms": "node --env-file=.env.local scripts/eval-policy-terms.mts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.5.0",

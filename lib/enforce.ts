@@ -115,7 +115,7 @@ export function decide(m: Mandate, p: Proposal, ctx: Context): Decision {
   // Can it be undone? A kind of item that can't be returned, or no return policy anywhere, counts as no.
   if (p.returns === "kind") asks.push({ rule: "cant_undo", message: "This kind of item usually can't be returned (personalized, perishable, a ticket or digital)." });
   if (p.returns === "not_found") asks.push({ rule: "cant_undo", message: "No return policy was found for this store, so treat it as final sale." });
-  if (p.returns === "unclear") asks.push({ rule: "cant_undo", message: "The store's return policy doesn't say how long you have to return this, so treat it as final sale." });
+  if (p.returns === "unclear") asks.push({ rule: "cant_undo", message: "The store's return policy doesn't confirm a time limit for returning this, so treat it as final sale." });
   const recent = (ctx.recent_purchases ?? []).some((r) => {
     const at = new Date(r.at).getTime();
     return r.product_id === p.product.id && !(ctx.now.getTime() - at >= DAY); // unreadable time counts as recent

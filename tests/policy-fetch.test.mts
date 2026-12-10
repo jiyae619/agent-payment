@@ -105,11 +105,12 @@ test("no page, a blocked page or a non-HTML answer means not found, so the shopp
   assert.equal(returnsFor(product, null).evidence, "not_found");
 });
 
-test("a fetched policy counts as returnable, and the label says it wasn't hand-checked", async () => {
+test("a fetched policy with a time limit counts as returnable, and the label says it wasn't hand-checked", async () => {
   const { fetcher } = fakeFetch({ "https://trailco.com/returns": { status: 200, body: POLICY_HTML } });
   const p = await fetchPolicy("trailco.com", { fetcher, now });
   const product = { id: "p", title: "Trail shoes", price: 80, store: "trailco.com", in_stock: true, description: "", key_features: [], attributes: {}, sizes: [] } as unknown as CatalogProduct;
-  const r = returnsFor(product, p);
+  const w = "We have a 30-day return policy, which means you have 30 days after receiving your item to request a return.";
+  const r = returnsFor(product, p, { accepted: "yes", accepted_quote: w, window: w, who_pays: "not_stated", cost: null, exception: null });
   assert.equal(r.evidence, "policy");
   assert.match(r.label, /not hand-checked/);
 });

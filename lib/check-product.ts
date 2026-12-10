@@ -11,6 +11,7 @@ import { CHECK_SYSTEM, CheckAnswer } from "./check-prompt.ts";
 import type { CheckResult } from "./enforce.ts";
 import type { Pref } from "./mandate.ts";
 import { getPolicy, type Policy } from "./policy.ts";
+import { readTerms } from "./policy-terms.ts";
 import { recorded } from "./recording.ts";
 
 export { isFinalSale, listingText, verify } from "./check-core.ts";
@@ -33,9 +34,13 @@ export async function checkProduct(
   knownPolicy?: Policy | null,
 ): Promise<{ checks: CheckResult[]; policy: Policy | null; final_sale: boolean; returns: Returns; usage?: { input_tokens: number; output_tokens: number } }> {
   const policy = knownPolicy !== undefined ? knownPolicy : await recorded("policy", { store: product.store }, () => getPolicy(product.store, "returns"));
-  const final_sale = isFinalSale(product, policy);
-  const returns = returnsFor(product, policy);
-  if (reqs.length === 0) return { checks: [], policy, final_sale, returns };
+  // The policy's return terms (AI reads, code verifies the quotes) run alongside the product check.
+  const termsRead = policy ? readTerms(policy) : Promise.resolve(null);
+  const done = async () => {
+    const terms = await termsRead;
+    return { final_sale: isFinalSale(product, terms), returns: returnsFor(product, policy, terms) };
+  };
+  if (reqs.length === 0) return { checks: [], policy, ...(await done()) };
 
   const content = checkMessage(product, reqs, policy);
   const response = await recorded("check", { use, content }, async () => {
@@ -50,5 +55,5 @@ export async function checkProduct(
   });
   if (!response.parsed_output) throw new CheckError(`The product check could not be read (stop reason: ${response.stop_reason}).`);
   const usage = { input_tokens: response.usage.input_tokens, output_tokens: response.usage.output_tokens };
-  return { checks: verify(reqs, response.parsed_output, quoteSources(product, policy)), policy, final_sale, returns, usage };
+  return { checks: verify(reqs, response.parsed_output, quoteSources(product, policy)), policy, ...(await done()), usage };
 }

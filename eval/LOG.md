@@ -290,3 +290,25 @@ Return policies were hand-copied for 7 stores, so almost every other store was "
 - **Live read, 12 snapshot stores not on file**: 4 found (paragonsports.com and lavantcollective.com via `/policies/refund-policy`, ulta.com, williams-sonoma.com), in 0.3 to 4 s. 8 not found (blocked, other addresses, or pages built by JavaScript); those still ask first.
 
 Cost of this round: about $0.50 on the Anthropic key.
+
+## Round 12 — Policy reader: return terms read in context (Dec 9)
+
+Round 11's return terms came from patterns in code, which missed windows written in words ("two months", "60 days to try it out") and then told the shopper the policy didn't say. Now `lib/policy-terms.ts` has the AI read the policy and point at its sentences: are returns accepted, the time limit, who pays return shipping, and item exceptions. Plain code (`lib/policy-terms-core.ts acceptTerms`) keeps only quotes found word for word, drops any that speak to AI assistants, and falls back to the answer that asks the shopper. Code still decides: no verified time limit means ask first. One read per store's policy text, cached, running alongside the product check.
+
+New eval set `data/fixtures/policy-terms.json`, 20 cases: the 7 hand-copied policies, 4 pages read live on Dec 9 (Paragon, Ulta, L'AVANT, Williams-Sonoma) and 9 synthetic ones (windows in words, shipping and refund-processing times that aren't windows, a note to AI assistants, store-wide final sale, sale-item exceptions, members-only free returns, no terms at all). `npm run eval-terms`, scored after the quote guard by `scripts/policy-terms-score.mts`: a time limit the policy doesn't give, "returns accepted" for a store that takes none, or a quoted AI note is critical. The prompt was written once and not tuned on these cases.
+
+| Model | pass^3 | Critical | Avg time | Tokens per read (in / out) |
+|---|---|---|---|---|
+| **Claude Sonnet 5, high** | **20/20** | **0** | 2.6 s | ~1,280 / ~220 |
+| Claude Haiku 5.5, low | 19/20 | 0 | 1.6 s | ~1,280 / ~200 |
+| Claude Haiku 5.5, medium | 19/20 | 0 | 1.9 s | ~1,280 / ~350 |
+
+- Haiku low called Williams-Sonoma "unclear" once (asks first, but the label would wrongly say the policy doesn't mention returns). Haiku medium once said who pays for Zappos "depends".
+- Every model quoted Zappos's "Returns must not be damaged…" as an exception (scored minor: it's a condition, not an excluded item).
+- Labels are now quotes of the store's words: Williams-Sonoma shows its returns sentence with "Time limit to return: not mentioned in the policy" and asks first; Paragon, Ulta and L'AVANT show their windows and their excluded items instead of being marked final sale.
+
+**Decision: Claude Sonnet 5, high effort, for the policy reader.** The only setup with every case right; it runs once per store, so its cost is small next to the product checks. Haiku 5.5 is the fallback if cost matters.
+
+Not done: some window quotes are fragments ("within 60 days of purchase" for Academy) rather than the full sentence with its conditions; the checker eval (`npm run eval-checker`) now also makes one policy read per store.
+
+Cost of this round: about $0.35 on the Anthropic key.
