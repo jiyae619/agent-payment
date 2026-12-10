@@ -5,6 +5,9 @@
 // Calls the Anthropic API directly (ANTHROPIC_API_KEY). Curated, fetched and synthetic texts; not user research.
 
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+
+// Evals measure fresh answers run after run, so the disk cache (lib/disk-cache.ts) is off.
+process.env.DISK_CACHE = "0";
 import { askTerms, type TermsModel } from "../lib/policy-terms.ts";
 import { acceptTerms } from "../lib/policy-terms-core.ts";
 import { passK } from "./pass-k.mts";

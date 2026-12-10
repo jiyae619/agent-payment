@@ -9,13 +9,15 @@ import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import type { Policy } from "./policy.ts";
 import { acceptTerms, TERMS_SYSTEM, TermsAnswer, termsMessage, type PolicyTerms } from "./policy-terms-core.ts";
 import { recorded } from "./recording.ts";
+import { diskGet, diskSet } from "./disk-cache.ts";
 
 export type { PolicyTerms } from "./policy-terms-core.ts";
 
-// Chosen by the policy-terms eval (eval/LOG.md, Round 12): 20/20 and no critical mistake. Haiku 5.5 was
-// also free of critical mistakes (19/20) and is the fallback if cost matters; this runs once per store.
-const MODEL = "claude-sonnet-5";
-const EFFORT = "high";
+// Chosen by the policy-terms eval (eval/LOG.md, Round 12, decided in Round 13): Haiku 5.5 at low effort,
+// 19/20 with zero critical mistakes. Sonnet 5 scored 20/20; the rule is to use the cheaper model wherever
+// its eval shows no critical mistake.
+const MODEL = "claude-haiku-5-5";
+const EFFORT = "low";
 
 export type TermsModel = { model: string; effort?: "low" | "medium" | "high" };
 
@@ -43,8 +45,16 @@ export function readTerms(policy: Policy): Promise<PolicyTerms | null> {
   const key = createHash("sha256").update(policy.text).digest("hex");
   let hit = cache.get(key);
   if (!hit) {
-    hit = askTerms(policy.text)
-      .then(({ answer }) => acceptTerms(answer, policy.text))
+    // The AI's raw answer is kept on disk per model, prompt and policy text; the quote guard reruns each time.
+    const diskKey = { model: MODEL, effort: EFFORT, system: TERMS_SYSTEM, text: policy.text };
+    hit = diskGet<TermsAnswer>("policy-terms", diskKey)
+      .then(async (saved) => {
+        if (saved) return saved;
+        const { answer } = await askTerms(policy.text);
+        if (answer) await diskSet("policy-terms", diskKey, answer);
+        return answer;
+      })
+      .then((answer) => acceptTerms(answer, policy.text))
       .catch(() => {
         cache.delete(key); // try again next time
         return null;

@@ -10,22 +10,26 @@ import { recorded } from "./recording.ts";
 
 // Chosen by the model eval (eval/LOG.md, Round 4): the only model with zero critical errors.
 // High effort (Sonnet 5's default): at medium it wrote brooks.com for "Brooks" (eval/LOG.md, Round 6).
+// Haiku 5.5 re-checked in Round 13: one critical error at medium and at high (quantity 0), so Sonnet stays.
 const MODEL = "claude-sonnet-5";
-const EFFORT = "high";
+const EFFORT: DraftModel["effort"] = "high";
 
 export class DraftError extends Error {}
 
-export async function draftMandate(text: string, now = new Date()): Promise<Mandate> {
+export type DraftModel = { model: string; effort?: "low" | "medium" | "high" };
+
+// `use` lets the drafter eval (npm run fixtures) run this exact code with other models; the app uses the default.
+export async function draftMandate(text: string, now = new Date(), use: DraftModel = { model: MODEL, effort: EFFORT }): Promise<Mandate> {
   if (!process.env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_AUTH_TOKEN) {
     throw new DraftError("The AI isn't set up yet (add ANTHROPIC_API_KEY to .env.local).");
   }
   const client = new Anthropic();
 
-  const response = await recorded("draft", { model: MODEL, text }, async () => {
+  const response = await recorded("draft", { model: use.model, text }, async () => {
     const r = await client.messages.parse({
-      model: MODEL,
+      model: use.model,
       max_tokens: 16000,
-      output_config: { effort: EFFORT, format: zodOutputFormat(Draft) },
+      output_config: { ...(use.effort ? { effort: use.effort } : {}), format: zodOutputFormat(Draft) },
       system: DRAFT_SYSTEM,
       messages: [{ role: "user", content: text }],
     });

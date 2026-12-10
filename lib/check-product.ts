@@ -13,12 +13,14 @@ import type { Pref } from "./mandate.ts";
 import { getPolicy, type Policy } from "./policy.ts";
 import { readTerms } from "./policy-terms.ts";
 import { recorded } from "./recording.ts";
+import { diskGet, diskSet } from "./disk-cache.ts";
 
 export { isFinalSale, listingText, verify } from "./check-core.ts";
 
-// Chosen by the product-check eval (eval/LOG.md, Round 7): zero critical mistakes and the most
-// requirements proven. Haiku 5.5 was also safe and ~18x cheaper, but missed true "checked" results.
-const MODEL = "claude-sonnet-5";
+// Chosen by the product-check eval (eval/LOG.md, Round 13): Haiku 5.5 at high effort, 33/38 with zero
+// critical mistakes, matching or beating Sonnet 5 (Round 7: 34/37; Round 11: 32/38) at about 1/18 the cost.
+// Rule: the cheaper model is used wherever its eval shows no critical mistake.
+const MODEL = "claude-haiku-5-5";
 const EFFORT = "high";
 
 export class CheckError extends Error {}
@@ -43,6 +45,11 @@ export async function checkProduct(
   if (reqs.length === 0) return { checks: [], policy, ...(await done()) };
 
   const content = checkMessage(product, reqs, policy);
+  // The same listing, requirements and policy get the same check: the AI's raw answer is kept on disk
+  // per model and prompt (lib/disk-cache.ts), and the quote guard below reruns on every use.
+  const diskKey = { use, system: CHECK_SYSTEM, content };
+  const saved = await diskGet<CheckAnswer>("check", diskKey);
+  if (saved) return { checks: verify(reqs, saved, quoteSources(product, policy)), policy, ...(await done()), usage: { input_tokens: 0, output_tokens: 0 } };
   const response = await recorded("check", { use, content }, async () => {
     const r = await new Anthropic().messages.parse({
       model: use.model,
@@ -54,6 +61,7 @@ export async function checkProduct(
     return { stop_reason: r.stop_reason, parsed_output: r.parsed_output, usage: r.usage };
   });
   if (!response.parsed_output) throw new CheckError(`The product check could not be read (stop reason: ${response.stop_reason}).`);
+  await diskSet("check", diskKey, response.parsed_output);
   const usage = { input_tokens: response.usage.input_tokens, output_tokens: response.usage.output_tokens };
   return { checks: verify(reqs, response.parsed_output, quoteSources(product, policy)), policy, ...(await done()), usage };
 }

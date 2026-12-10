@@ -6,6 +6,9 @@
 // prompt, message and quote guard (lib/check-core.ts). Synthetic and snapshot data, not user research.
 
 import { readFile, mkdir, writeFile } from "node:fs/promises";
+
+// Evals measure fresh answers run after run, so the disk cache (lib/disk-cache.ts) is off.
+process.env.DISK_CACHE = "0";
 import type { CatalogProduct } from "../lib/catalog.ts";
 import { checkMessage, quoteSources, verify } from "../lib/check-core.ts";
 import { CHECK_SYSTEM, CheckAnswer } from "../lib/check-prompt.ts";

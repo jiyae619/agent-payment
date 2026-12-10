@@ -34,6 +34,9 @@ function fakeFetch(pages: Record<string, Page>) {
 
 const now = new Date("2026-12-09T12:00:00Z");
 
+// These tests fake the network; the on-disk copy is tested in tests/disk-cache.test.mts.
+process.env.DISK_CACHE = "0";
+
 test("only real store domains are read: no localhost, IP addresses or reserved names", () => {
   assert.equal(storeHost("Trailco.com"), "trailco.com");
   assert.equal(storeHost("https://shop.trailco.com/collections/all"), "shop.trailco.com");

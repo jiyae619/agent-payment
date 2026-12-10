@@ -312,3 +312,21 @@ New eval set `data/fixtures/policy-terms.json`, 20 cases: the 7 hand-copied poli
 Not done: some window quotes are fragments ("within 60 days of purchase" for Academy) rather than the full sentence with its conditions; the checker eval (`npm run eval-checker`) now also makes one policy read per store.
 
 Cost of this round: about $0.35 on the Anthropic key.
+
+## Round 13 — Haiku 5.5 wherever its eval has no critical mistake (Dec 9)
+
+Owner's rule: use the cheaper model (Haiku 5.5, about 1/18 the cost of Sonnet 5) for any AI step whose eval shows zero critical mistakes. Haiku 5.5 was re-run today on the checker and, for the first time, on the drafter (`npm run fixtures -- --runs=3 --model=…`, new option). Synthetic data, not user research.
+
+| Step | Haiku 5.5 result (pass^3) | Critical | Decision |
+|---|---|---|---|
+| Product checker | high 33/38 · medium 32/38 | 0 · 0 | **Haiku 5.5, high** (Sonnet 5 today: 32/38 with Round 11's prompt line, 0 critical) |
+| Policy reader | low 19/20 · medium 19/20 (Round 12) | 0 · 0 | **Haiku 5.5, low** |
+| Drafter | medium 36/39 · high 35/39 | 1 · 1 | **Sonnet 5 stays**: Haiku set the quantity to 0 (`refill-11` at medium, `shoes-11` at high) |
+| Pick | (Round 10) | 0 | Haiku 5.5, low, unchanged |
+
+- Checker majors shared by every model: `quantity-refills-3x-01`, `waterproof-pass-momentum-01`, `waterproof-title-only-01` (Haiku says couldn't check where the title says "Waterproof"). These cost a missed buy, never a wrong one; watch for them in the friend test as fewer options passing.
+- Drafter non-critical failures for Haiku: `refill-09` invents an "asap" deadline 3/3, `refill-01` drops the "refill" must-have 2/3.
+
+Also new: a disk cache (`lib/disk-cache.ts`, `data/cache/`, gitignored) for policy pages (7 days), policy readings and product checks (keyed by model, prompt and input, so a change never reuses an old answer). Only the AI's raw answer is saved; quote checks and decisions run in code every time. Off in every eval (`DISK_CACHE=0`). In the app, a restart then the same request reused 4 of 6 checks and the policy readings (shopping step 11.4 s → 8.7 s); the other 2 were new listings from search.
+
+Cost of this round: about $0.30 on the Anthropic key.

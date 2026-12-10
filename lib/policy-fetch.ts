@@ -8,6 +8,7 @@
 // The page is untrusted text from the store, so it is shown to the AI as data, never as orders.
 
 import type { Policy } from "./policy.ts";
+import { diskGet, diskSet } from "./disk-cache.ts";
 
 // Shopify stores publish their policy at /policies/refund-policy; the rest are common on other sites.
 export const POLICY_PATHS = [
@@ -157,8 +158,20 @@ export function cachedFetchPolicy(store: string, opts: { fetcher?: Fetcher; now?
   return refresh(key, now, opts);
 }
 
+// A found policy page is also kept on disk for a week (lib/disk-cache.ts), so a restart doesn't
+// re-read every store. "Not found" is only kept in memory, so it is retried within the hour.
+const DISK_TTL = 7 * 24 * 60 * 60 * 1000;
+
+async function readOrFetch(key: string, now: number, opts: { fetcher?: Fetcher; now?: Date }): Promise<Policy | null> {
+  const saved = await diskGet<Policy>("policy-page", key, DISK_TTL, now);
+  if (saved) return saved;
+  const fresh = await fetchPolicy(key, opts);
+  if (fresh) await diskSet("policy-page", key, fresh, now);
+  return fresh;
+}
+
 function refresh(key: string, now: number, opts: { fetcher?: Fetcher; now?: Date }): Promise<Policy | null> {
-  const value = fetchPolicy(key, opts).catch(() => null);
+  const value = readOrFetch(key, now, opts).catch(() => null);
   cache.set(key, { at: now, value });
   return value;
 }

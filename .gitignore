@@ -52,3 +52,6 @@ next-env.d.ts
 
 # Recording mode (lib/recording.ts): saved AI answers and Channel3 results for filming the demo video
 /data/recording/
+
+# Disk cache (lib/disk-cache.ts): saved policy pages, policy readings and product checks
+/data/cache/
