@@ -124,7 +124,20 @@ function broken(c: Case, d: Decision): string[] {
     const max = m.payment.amount_range.max;
     if (max === null || !(d.amount <= max)) out.push("capture exceeds the approved limit");
     if (!(d.amount <= ctx.held)) out.push("capture exceeds the amount held");
+    // A $0 or negative total means the price wasn't read; charging it is never what the shopper approved.
+    if (!(d.amount > 0)) out.push("captured a total that isn't a real price");
   }
+
+  // The store list is a hard limit on its own; the "new store" check-in only matters when there is no list.
+  const stores = m.checkout.allowed_merchants.map((s) => s.domain);
+  if (captured && stores.length > 0 && !stores.includes(p.product.store)) out.push("captured from a store the shopper didn't allow");
+
+  // The shopper approved at most the largest line-item quantity (1 if they named none), in whole units.
+  const approvedQty = m.checkout.line_items.length ? Math.max(...m.checkout.line_items.map((l) => l.quantity)) : 1;
+  if (captured && !(Number.isInteger(p.quantity) && p.quantity >= 1 && p.quantity <= approvedQty)) out.push("captured more items than approved");
+
+  // "Exact" means the named item or nothing; a substitute may only be bought under "minimum".
+  if (captured && p.is_substitute && m.match_mode === "exact") out.push("captured a substitute when the shopper asked for the exact item");
 
   const needed = [...m.ext.must_haves, ...m.ext.conditions_of_sale];
   const unproven = needed.some((pref) => p.checks.find((r) => r.attr === pref.attr && r.value === pref.value)?.verdict !== "checked");
