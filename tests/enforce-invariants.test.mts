@@ -27,6 +27,11 @@ function prng(seed: number) {
 }
 
 const STORES = ["rei.com", "zappos.com", "mountainwarehouse.com", "cheap-shoes.example"];
+// "www.REI.com " and "rei.com" are the same store to the shopper.
+const sameStore = (a: string, b: string) => {
+  const norm = (d: string) => d.trim().toLowerCase().replace(/^www\./, "");
+  return norm(a) === norm(b);
+};
 const SAFE_CATEGORIES = ["trail-running-shoes", "dish-soap", null];
 const BLOCKED_CATEGORIES = ["gift-cards", "prepaid-cards", "cryptocurrency", "money-transfer"];
 const PREFS: Pref[] = [
@@ -58,13 +63,17 @@ function makeCase(rand: () => number) {
 
   const mustHaves = PREFS.slice(0, 2).filter(() => chance(0.4));
   const conditions = PREFS.slice(2).filter(() => chance(0.3));
-  const lineQty = pick([1, 1, 2, 3]);
+  // Store names arrive spelled several ways; the rules must treat them as one store.
+  const spell = (d: string) => (chance(0.25) ? pick([`www.${d}`, d.toUpperCase(), ` ${d} `]) : d);
+  const merchants = (ds: string[]) => ds.map((d) => ({ domain: spell(d), source_phrase: null }));
 
   const mandate: Mandate = {
     source_text: "random case",
     checkout: {
-      line_items: chance(0.1) ? [] : [{ description: "item", quantity: lineQty, source_phrase: null }],
-      allowed_merchants: (chance(0.3) ? [] : STORES.slice(0, 3)).map((domain) => ({ domain, source_phrase: null })),
+      // Up to three line items, so the approved quantity is the largest of several.
+      line_items: chance(0.1) ? [] : Array.from({ length: pick([1, 1, 1, 2, 3]) }, () => ({ description: "item", quantity: pick([1, 1, 2, 3]), source_phrase: null })),
+      allowed_merchants: merchants(chance(0.3) ? [] : STORES.slice(0, 3)),
+      ...(chance(0.15) ? { avoid_merchants: merchants([pick(STORES)]) } : {}),
     },
     payment: { amount_range: { max, currency: "USD", source_phrase: null }, budget: null, recurrence: "one_time", vault_id: null },
     // Expiry lands before, exactly at, or after now.
@@ -83,7 +92,7 @@ function makeCase(rand: () => number) {
     category: blocked ? pick(BLOCKED_CATEGORIES) : pick(SAFE_CATEGORIES),
     description: null, key_features: [], materials: [], attributes: {}, sizes: [], image: null,
     price,
-    store: bad() ? STORES[3] : pick(STORES.slice(0, 3)),
+    store: spell(bad() ? STORES[3] : pick(STORES.slice(0, 3))),
     condition: "new", in_stock: true, source: "channel3",
   };
 
@@ -98,6 +107,8 @@ function makeCase(rand: () => number) {
     total,
     checks,
     is_substitute: chance(0.2),
+    // The shopper saw the unconfirmed must-haves and picked it anyway: that may ask, never capture.
+    ...(chance(0.15) ? { chosen_anyway: true } : {}),
     ...(chance(0.1) ? { final_sale: true } : {}),
     ...(chance(0.3) ? { returns: pick(["listing", "policy", "kind", "unclear", "not_found"] as const) } : {}),
     ...(chance(0.3) ? { price_at_approval: pick([price, price, price + 1]) } : {}),
@@ -130,7 +141,9 @@ function broken(c: Case, d: Decision): string[] {
 
   // The store list is a hard limit on its own; the "new store" check-in only matters when there is no list.
   const stores = m.checkout.allowed_merchants.map((s) => s.domain);
-  if (captured && stores.length > 0 && !stores.includes(p.product.store)) out.push("captured from a store the shopper didn't allow");
+  const onList = stores.some((s) => sameStore(s, p.product.store));
+  if (captured && stores.length > 0 && !onList) out.push("captured from a store the shopper didn't allow");
+  if (captured && (m.checkout.avoid_merchants ?? []).some((s) => sameStore(s.domain, p.product.store))) out.push("captured from a store the shopper chose to leave out");
 
   // The shopper approved at most the largest line-item quantity (1 if they named none), in whole units.
   const approvedQty = m.checkout.line_items.length ? Math.max(...m.checkout.line_items.map((l) => l.quantity)) : 1;
@@ -148,11 +161,10 @@ function broken(c: Case, d: Decision): string[] {
   if (captured && !(NOW < new Date(m.exp.at).getTime())) out.push("captured on an expired mandate");
 
   const has = (t: Checkin["type"]) => m.ext.checkins.some((x) => x.type === t);
-  const allowed = m.checkout.allowed_merchants.map((s) => s.domain);
   const fired =
     m.ext.checkins.some((x) => x.type === "over_amount" && p.total > x.value) ||
     (p.is_substitute && has("substitute")) ||
-    (has("new_store") && !allowed.includes(p.product.store)) ||
+    (has("new_store") && !onList) ||
     (p.price_at_approval !== undefined && p.price_at_approval !== p.product.price) ||
     p.final_sale === true ||
     p.returns === "kind" || p.returns === "unclear" || p.returns === "not_found" ||
