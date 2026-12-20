@@ -19,6 +19,14 @@ import { buildProof, sealProof, type PayPalRecord, type ProofEvent } from "./pro
 import { isNamedItem, type FunnelStep } from "./shortlist.ts";
 
 export type Candidate = { product: CatalogProduct; checks: CheckResult[]; policy: Policy | null; final_sale: boolean; returns: Returns };
+// One item of a cart: the options checked for it and the one recommended.
+export type CartGroup = {
+  line: number; // index into the mandate's line items
+  funnel: FunnelStep[];
+  shortlist: { id: string; title: string; price: number; store: string }[];
+  candidates: Candidate[];
+  recommended: { id: string; reason: string; by: "ai" | "code" } | null; // null = nothing found for this item
+};
 export type Choice = {
   approval: string; // the sealed approval this run was made under
   search_source: string;
@@ -26,6 +34,7 @@ export type Choice = {
   shortlist: { id: string; title: string; price: number; store: string }[];
   candidates: Candidate[];
   recommended: { id: string; reason: string; by: "ai" | "code" };
+  groups?: CartGroup[]; // a cart of several items: one group per line item (then candidates is empty)
 };
 
 const round = (n: number) => Math.round(n * 100) / 100;
@@ -38,20 +47,21 @@ export function optionView(c: Candidate, quantity: number, wont_pass: string[] =
 // The same rule check enforcement runs after the hold, run first with no money held. An option that
 // would be released anyway is shown as "won't pass" and can't be chosen, so PayPal never holds money
 // for a purchase the rules already rule out. Returns the reasons it fails; empty means it can go ahead.
-export function wontPass(m: Mandate, c: Candidate, quantity: number, now = new Date()): string[] {
+// In a cart, `line` is the item it was shopped for and `cartTotal` everything bought together.
+export function wontPass(m: Mandate, c: Candidate, quantity: number, now = new Date(), line?: number, cartTotal?: number): string[] {
   const total = round(c.product.price * quantity);
-  const proposal: Proposal = { product: c.product, quantity, total, checks: c.checks, is_substitute: !isNamedItem(m, c.product), final_sale: c.final_sale, returns: c.returns.evidence };
-  const d = decide(m, proposal, { now, held: total });
+  const proposal: Proposal = { product: c.product, quantity, total, checks: c.checks, is_substitute: !isNamedItem(m, c.product, line), final_sale: c.final_sale, returns: c.returns.evidence, line_item: line };
+  const d = decide(m, proposal, { now, held: total, cart_total: cartTotal });
   return d.action === "void" ? d.reasons.map((r) => r.message) : [];
 }
 
 // Can the shopper still choose an option that won't pass? Only when what fails is their own
 // must-haves (not confirmed, or not matching). Hard limits (amount, stores, gift cards, expiry)
 // can never be chosen past.
-export function canChooseAnyway(m: Mandate, c: Candidate, quantity: number, now = new Date()): boolean {
+export function canChooseAnyway(m: Mandate, c: Candidate, quantity: number, now = new Date(), line?: number, cartTotal?: number): boolean {
   const total = round(c.product.price * quantity);
-  const proposal: Proposal = { product: c.product, quantity, total, checks: c.checks, is_substitute: !isNamedItem(m, c.product), final_sale: c.final_sale, returns: c.returns.evidence, chosen_anyway: true };
-  return decide(m, proposal, { now, held: total }).action !== "void";
+  const proposal: Proposal = { product: c.product, quantity, total, checks: c.checks, is_substitute: !isNamedItem(m, c.product, line), final_sale: c.final_sale, returns: c.returns.evidence, chosen_anyway: true, line_item: line };
+  return decide(m, proposal, { now, held: total, cart_total: cartTotal }).action !== "void";
 }
 
 export async function purchase(choice: Choice, productId: string, anyway = false): Promise<{ status: number; body: object }> {
@@ -67,44 +77,100 @@ export async function purchase(choice: Choice, productId: string, anyway = false
   const fails = wontPass(m, c, quantity);
   const overriding = fails.length > 0 && anyway && canChooseAnyway(m, c, quantity);
   if (fails.length && !overriding) return { status: 400, body: { error: `This one can't pass your rules, so nothing was held. ${fails.join(" ")}` } };
+  return buyOne({ approval: choice.approval, approved, max, vaultId, from: choice, c, quantity, overriding, fails });
+}
 
-  const { funnel, shortlist } = choice;
-  const recommended = choice.recommended.id === productId;
-  const reason = overriding ? "You chose this one knowing not every must-have was confirmed." : recommended ? choice.recommended.reason : "You chose this one instead of its recommendation.";
-  const by = overriding ? "shopper" : recommended ? choice.recommended.by : "shopper";
+// A cart: one option per item, bought together. Nothing is held unless the whole cart fits the limit
+// and every chosen option can pass its item's rules (or was chosen anyway). Then PayPal holds each
+// item on its own and enforcement decides each one, with the cart total, so one item's release or
+// question never blocks the others.
+export async function purchaseCart(choice: Choice, picks: { line: number; productId: string; anyway?: boolean }[]): Promise<{ status: number; body: object }> {
+  const approved = openApproval(choice.approval);
+  const m = approved.mandate;
+  const max = m.payment.amount_range.max;
+  const vaultId = m.payment.vault_id;
+  if (max === null || !vaultId) return { status: 400, body: { error: "This approval has no spending limit or PayPal account." } };
+  if (!choice.groups?.length) return { status: 400, body: { error: "These options aren't a cart. Please shop again." } };
+  const lines = new Set<number>();
+  const chosen = [];
+  for (const p of picks) {
+    const group = choice.groups.find((g) => g.line === p.line);
+    const c = group?.candidates.find((x) => x.product.id === p.productId);
+    if (!group || !c || lines.has(p.line)) return { status: 400, body: { error: "That isn't one option per item it checked. Please choose again." } };
+    lines.add(p.line);
+    chosen.push({ group, c, quantity: approvedQuantity(m, c.product, p.line), anyway: p.anyway === true });
+  }
+  if (chosen.length === 0) return { status: 400, body: { error: "Choose at least one option." } };
+  const cartTotal = round(chosen.reduce((sum, x) => sum + round(x.c.product.price * x.quantity), 0));
+  if (Math.round(cartTotal * 100) > Math.round(max * 100)) {
+    return { status: 400, body: { error: `Together these cost $${cartTotal.toFixed(2)}, more than your $${max} limit, so nothing was held. Choose cheaper options or fewer items.` } };
+  }
+  const checked = chosen.map((x) => {
+    const fails = wontPass(m, x.c, x.quantity, undefined, x.group.line, cartTotal);
+    const overriding = fails.length > 0 && x.anyway && canChooseAnyway(m, x.c, x.quantity, undefined, x.group.line, cartTotal);
+    return { ...x, fails, overriding };
+  });
+  const blocked = checked.find((x) => x.fails.length && !x.overriding);
+  if (blocked) return { status: 400, body: { error: `"${blocked.c.product.title}" can't pass your rules, so nothing was held. ${blocked.fails.join(" ")}` } };
+
+  const items = [];
+  for (const x of checked) {
+    const from = { ...x.group, search_source: choice.search_source };
+    const r = await buyOne({ approval: choice.approval, approved, max, vaultId, from, c: x.c, quantity: x.quantity, overriding: x.overriding, fails: x.fails, line: x.group.line, cartTotal });
+    items.push({ line: x.group.line, item: m.checkout.line_items[x.group.line]?.description, status: r.status, ...r.body });
+  }
+  return { status: 200, body: { outcome: "cart", cart_total: cartTotal, items } };
+}
+
+type Options = { search_source: string; funnel: FunnelStep[]; shortlist: Choice["shortlist"]; candidates: Candidate[]; recommended: Choice["recommended"] | null };
+
+// One item: PayPal holds it, enforcement decides, then PayPal takes or releases the money, or the hold
+// waits for the shopper's answer. Every step goes into the item's own proof record.
+async function buyOne(a: {
+  approval: string; approved: ReturnType<typeof openApproval>; max: number; vaultId: string; from: Options; c: Candidate;
+  quantity: number; overriding: boolean; fails: string[]; line?: number; cartTotal?: number;
+}): Promise<{ status: number; body: object }> {
+  const { approved, max, vaultId, c, quantity, overriding, fails, line, cartTotal } = a;
+  const m = approved.mandate;
+  const { funnel, shortlist } = a.from;
+  const rec = a.from.recommended;
+  const recommended = rec?.id === c.product.id;
+  const reason = overriding ? "You chose this one knowing not every must-have was confirmed." : recommended && rec ? rec.reason : "You chose this one instead of its recommendation.";
+  const by = overriding ? "shopper" : recommended && rec ? rec.by : "shopper";
   const proposal: Proposal = {
     product: c.product,
     quantity,
     total: round(c.product.price * quantity),
     checks: c.checks,
-    is_substitute: !isNamedItem(m, c.product),
+    is_substitute: !isNamedItem(m, c.product, line),
     final_sale: c.final_sale,
     returns: c.returns.evidence,
     chosen_anyway: overriding,
+    line_item: line,
   };
   const shown = {
     funnel,
-    search_source: choice.search_source,
+    search_source: a.from.search_source,
     pick: { product: c.product, reason, by, quantity, total: proposal.total, total_line: totalLine(c.product.price, quantity) },
     checks: c.checks,
     policy: c.policy,
     shortlist,
   };
 
-  const key = createHash("sha256").update(`${choice.approval}|${c.product.id}`).digest("hex").slice(0, 32);
+  const key = createHash("sha256").update(`${a.approval}|${c.product.id}`).digest("hex").slice(0, 32);
   // The proof record's id, also put on the PayPal order (custom_id) so the two can be matched.
   const proofId = `sa_${key}`;
   const unconfirmed = c.checks.filter((x) => x.verdict !== "checked").map((x) => x.attr);
   const note = [c.returns.label, unconfirmed.length ? `Not confirmed: ${unconfirmed.join(", ")}` : ""].filter(Boolean).join(" · ");
   const events: ProofEvent[] = [
     { at: approved.approved_at, what: `You approved these instructions with PayPal (${levelName(approved.level ?? "allow")}).` },
-    { at: new Date().toISOString(), what: `You chose "${c.product.title}" from ${choice.candidates.length} checked options.` },
+    { at: new Date().toISOString(), what: `You chose "${c.product.title}" from ${a.from.candidates.length} checked options.` },
     ...(overriding ? [{ at: new Date().toISOString(), what: `You chose it although it didn't pass: ${fails.join(" ")}` }] : []),
   ];
   const log = (what: string) => events.push({ at: new Date().toISOString(), what });
   const record = (decision: Decision, paypal: PayPalRecord) =>
     buildProof({
-      id: proofId, mandate: m, approved_at: approved.approved_at, level: approved.level, search: { source: choice.search_source, funnel, shortlist },
+      id: proofId, mandate: m, approved_at: approved.approved_at, level: approved.level, search: { source: a.from.search_source, funnel, shortlist },
       product: c.product, quantity, total: proposal.total, reason, by, checks: c.checks, policy: c.policy,
       decision, paypal, events,
     });
@@ -112,7 +178,7 @@ export async function purchase(choice: Choice, productId: string, anyway = false
   try {
     const hold = await placeHold(vaultId, c.product.title, proposal.total, key, { proofId, note });
     log(`PayPal held $${hold.amount.toFixed(2)} for "${c.product.title}".`);
-    const decision = decide(m, proposal, { now: new Date(), held: hold.amount });
+    const decision = decide(m, proposal, { now: new Date(), held: hold.amount, cart_total: cartTotal });
     const paypal = { orderId: hold.orderId, authorizationId: hold.authorizationId, held: hold.amount };
     const ids: PayPalRecord = { order_id: hold.orderId, authorization_id: hold.authorizationId, held: hold.amount };
 

@@ -5,7 +5,7 @@
 // "why" sentence is the only AI-written text on these screens, and it is tagged as such.
 
 import Link from "next/link";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import type { CatalogProduct } from "@/lib/catalog.ts";
 import type { CheckResult, Decision } from "@/lib/enforce.ts";
@@ -22,9 +22,15 @@ type ShelfItem = { id: string; title: string; price: number; store: string; imag
 type Shelf = { items: ShelfItem[]; kept?: string[]; dropped?: Record<string, string>; checked: Record<string, { ok: number; of: number }>; picked?: string; collapsed?: boolean; lined?: string[] };
 const NO_SHELF: Shelf = { items: [], checked: {} };
 type Option = { wont_pass?: string[]; can_choose_anyway?: boolean; product: CatalogProduct; checks: CheckResult[]; policy: Policy | null; returns?: Returns; total: number; total_line: string | null };
+// One item of a cart on the choose screen: its options and the one recommended.
+type CartGroup = { line: number; item: string; quantity: number; recommended: { id: string; reason: string; by: "ai" | "code" } | null; options: Option[] };
 type ShopResult = {
-  outcome?: "choose" | "bought" | "released" | "ask" | "nothing_found" | "stopped";
+  outcome?: "choose" | "bought" | "released" | "ask" | "nothing_found" | "stopped" | "cart";
   options?: Option[];
+  groups?: CartGroup[]; // a cart: one group of options per item
+  limit?: number; // the spending limit the cart must fit
+  items?: (ShopResult & { line: number; item?: string })[]; // a cart's outcome, one per item
+  cart_total?: number;
   choice?: string; // sealed options; the server only lets the shopper pick one of these
   recommended?: { id: string; reason: string; by: "ai" | "code" };
   message?: string;
@@ -197,7 +203,10 @@ export default function Shopping({ approval, request, item, onEdit, onStage, onS
           if (event.type === "step") {
             const hold = HOLD[event.step as keyof typeof HOLD] ?? HOLD.check;
             later(() => {
-              setSteps((s) => [...s, event]);
+              // In a cart, each item after the first starts its own progress and shelf.
+              const nextItem = event.step === "search" && typeof event.line === "number" && event.line > 0;
+              if (nextItem) setShelf(NO_SHELF);
+              setSteps((s) => (nextItem ? [event] : [...s, event]));
               if (event.items) setShelf((sh) => ({ ...sh, items: event.items }));
               if (event.kept) setShelf((sh) => ({ ...sh, kept: event.kept, dropped: event.dropped }));
               if (event.step === "pick") setShelf((sh) => ({ ...sh, picked: event.id }));
@@ -243,8 +252,36 @@ export default function Shopping({ approval, request, item, onEdit, onStage, onS
     setResult(r);
   }
 
+  // A cart: the shopper picked one option per item (or skipped some). PayPal holds each item on its own.
+  async function buyCart(picks: { line: number; productId: string; anyway: boolean }[]) {
+    if (!result?.choice) return;
+    setBuying("cart");
+    const res = await fetch("/api/shop/buy", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ choice: result.choice, picks }) });
+    const r = await res.json().catch(() => ({ error: "Something went wrong. Nothing was charged." }));
+    setBuying(null);
+    if (!res.ok || r.outcome !== "cart") {
+      setResult({ ...result, error: r.error ?? "Something went wrong. Nothing was charged." });
+      return;
+    }
+    setOptions(result);
+    setResult(r);
+  }
+
+  // The answer to one item's question in a cart.
+  async function answerItem(line: number, a: "pay" | "dont") {
+    const it = result?.items?.find((x) => x.line === line);
+    if (!result || !it?.pending) return;
+    setBusy(a);
+    const res = await fetch("/api/shop/answer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pending: it.pending, answer: a }) });
+    const r = await res.json().catch(() => ({ error: "Something went wrong. Nothing changed." }));
+    const next = { ...it, ...r, paypal: { ...it.paypal, ...r.paypal }, pending: r.error ? it.pending : undefined, outcome: r.outcome ?? it.outcome };
+    setResult({ ...result, items: result.items!.map((x) => (x.line === line ? next : x)) });
+    setBusy(null);
+  }
+
   // Tell the page which step this is, for the stepper at the top.
-  const stage: ShopStage = running || !result || result.outcome === "stopped" || (result.error && !result.pick) ? 2 : result.outcome === "choose" ? 3 : result.outcome === "nothing_found" ? 2 : result.outcome === "bought" || (result.outcome === "released" && !result.pending) ? 5 : 4;
+  const cartDone = result?.outcome === "cart" && (result.items ?? []).every((x) => !x.pending);
+  const stage: ShopStage = result?.outcome === "cart" && !running ? (cartDone ? 5 : 4) : running || !result || result.outcome === "stopped" || (result.error && !result.pick) ? 2 : result.outcome === "choose" ? 3 : result.outcome === "nothing_found" ? 2 : result.outcome === "bought" || (result.outcome === "released" && !result.pending) ? 5 : 4;
   useEffect(() => {
     onStage(stage);
     keepCardInView();
@@ -253,7 +290,10 @@ export default function Shopping({ approval, request, item, onEdit, onStage, onS
   // Tell the page what this run has done so far, for the PayPal and store panels beside it.
   useEffect(() => {
     if (!onSnapshot) return;
-    const list = (result?.options ?? options?.options ?? []);
+    const groupOptions = (r: ShopResult | null) => r?.groups?.flatMap((g) => g.options);
+    const list = result?.options ?? groupOptions(result) ?? options?.options ?? groupOptions(options) ?? [];
+    // A cart's PayPal and store panels follow its first item that reached PayPal.
+    const shown = result?.outcome === "cart" ? (result.items ?? []).find((x) => x.paypal) ?? result : result;
     const proof = result?.proof as { id?: string } | undefined;
     onSnapshot({
       running,
@@ -264,13 +304,13 @@ export default function Shopping({ approval, request, item, onEdit, onStage, onS
         store: o.product.store, title: o.product.title, total: o.total, wont: (o.wont_pass?.length ?? 0) > 0,
         quotes: o.checks.filter((c) => c.verdict === "checked" && c.quote).map((c) => c.quote!),
       })),
-      outcome: result?.outcome,
-      pick: result?.pick ? { title: result.pick.product.title, store: result.pick.product.store, total: result.pick.total ?? result.pick.product.price, image: result.pick.product.image, url: result.pick.product.url } : undefined,
-      paypal: result?.paypal ? { ...result.paypal, readBack: result.paypal.readBack ?? null } : undefined,
-      decision: result?.decision ? { action: result.decision.action, messages: result.decision.action === "void" ? result.decision.reasons.map((x) => x.message) : result.decision.action === "ask" ? result.decision.checkins.map((x) => x.message) : [] } : undefined,
-      proof: result?.proof,
-      proofSeal: result?.proof_seal,
-      proofId: proof?.id ?? (result as { proof_id?: string } | null)?.proof_id,
+      outcome: shown?.outcome === "cart" ? undefined : shown?.outcome,
+      pick: shown?.pick ? { title: shown.pick.product.title, store: shown.pick.product.store, total: shown.pick.total ?? shown.pick.product.price, image: shown.pick.product.image, url: shown.pick.product.url } : undefined,
+      paypal: shown?.paypal ? { ...shown.paypal, readBack: shown.paypal.readBack ?? null } : undefined,
+      decision: shown?.decision ? { action: shown.decision.action, messages: shown.decision.action === "void" ? shown.decision.reasons.map((x) => x.message) : shown.decision.action === "ask" ? shown.decision.checkins.map((x) => x.message) : [] } : undefined,
+      proof: shown?.proof,
+      proofSeal: shown?.proof_seal,
+      proofId: (shown?.proof as { id?: string } | undefined)?.id ?? proof?.id ?? (shown as { proof_id?: string } | null)?.proof_id,
     });
   }, [onSnapshot, running, shelf, result, options]);
 
@@ -303,6 +343,23 @@ export default function Shopping({ approval, request, item, onEdit, onStage, onS
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [orderId, outcome]);
+
+  // A cart saves each item's finished purchase to the history, like a single purchase.
+  const cartKey = (result?.items ?? []).map((x) => `${x.paypal?.orderId}:${outcomeOf(x)}`).join("|");
+  useEffect(() => {
+    for (const x of result?.items ?? []) {
+      const out = outcomeOf(x);
+      const id = x.paypal?.orderId;
+      if (!out || !id || !x.pick) continue;
+      recordEntry({
+        id, at: new Date().toISOString(), request, item: x.item ?? item,
+        product: x.pick.product.title, store: x.pick.product.store, amount: x.pick.total ?? x.pick.product.price, outcome: out,
+        asked_because: x.decision?.action === "ask" ? x.decision.checkins.map((c) => c.rule) : undefined,
+        ...(out === "bought" ? { refund: x.refund, proof: x.proof, proof_seal: x.proof_seal } : {}),
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [cartKey]);
 
   if (running || !result) {
     const got = new Map(steps.map((s) => [s.step, s]));
@@ -348,8 +405,31 @@ export default function Shopping({ approval, request, item, onEdit, onStage, onS
     );
   }
 
+  if (result.outcome === "choose" && result.groups) {
+    return <CartChoose result={result} buying={buying !== null} onBuy={buyCart} onEdit={onEdit} />;
+  }
+
   if (result.outcome === "choose" && result.options) {
     return <Choose result={result} buying={buying} onBuy={buy} onEdit={onEdit} />;
+  }
+
+  if (result.outcome === "cart" && result.items) {
+    return (
+      <>
+        {result.items.map((x) => (
+          <div key={x.line}>
+            {x.error && !x.pick ? (
+              <section className="sheet" aria-live="polite"><span className="step">{x.item}</span><p role="alert" className="alert">{x.error}</p></section>
+            ) : x.outcome === "bought" ? (
+              <Done result={x} tag={`-${x.line}`} />
+            ) : (
+              <Picked result={x} busy={busy} onAnswer={(a) => void answerItem(x.line, a)} onEdit={onEdit} tag={`-${x.line}`} heading={x.item} />
+            )}
+          </div>
+        ))}
+        {cartDone && options && <button type="button" className="link" onClick={() => setResult(options)}>Back to the options</button>}
+      </>
+    );
   }
 
   if (result.error && !result.pick) {
@@ -428,7 +508,8 @@ function Ask<T extends string>({ question, options, onPick }: { question: string
   );
 }
 
-function Picked({ result, busy, onAnswer, onEdit, onBack }: { result: ShopResult; busy: string | null; onAnswer: (a: "pay" | "dont") => void; onEdit: () => void; onBack?: () => void }) {
+// `tag` keeps element ids unique when a cart shows one of these per item; `heading` names the item.
+function Picked({ result, busy, onAnswer, onEdit, onBack, tag = "", heading }: { result: ShopResult; busy: string | null; onAnswer: (a: "pay" | "dont") => void; onEdit: () => void; onBack?: () => void; tag?: string; heading?: string }) {
   const pick = result.pick!;
   const p = pick.product;
   const checks = result.checks ?? [];
@@ -441,8 +522,8 @@ function Picked({ result, busy, onAnswer, onEdit, onBack }: { result: ShopResult
   const amount = pick.total ?? p.price;
 
   return (
-    <section className="sheet" aria-live="polite" aria-labelledby="pick-title">
-      <span className="step" id="pick-title">{result.outcome === "ask" ? "One question first" : "Your choice"}</span>
+    <section className="sheet" aria-live="polite" aria-labelledby={`pick-title${tag}`}>
+      <span className="step" id={`pick-title${tag}`}>{heading ? `${cap(heading)} · ` : ""}{result.outcome === "ask" ? "One question first" : "Your choice"}</span>
       <div className="product">
         {p.image ? (
           // eslint-disable-next-line @next/next/no-img-element
@@ -531,13 +612,13 @@ function Picked({ result, busy, onAnswer, onEdit, onBack }: { result: ShopResult
   );
 }
 
-function Done({ result }: { result: ShopResult }) {
+function Done({ result, tag = "" }: { result: ShopResult; tag?: string }) {
   const pp = result.paypal;
   const asked = result.decision?.action === "ask";
   const charged = pp?.amount ?? 0;
   return (
-    <section className="sheet" aria-labelledby="done-title" aria-live="polite">
-      <span className="step" id="done-title">{result.refunded ? "Refunded" : "Done"}</span>
+    <section className="sheet" aria-labelledby={`done-title${tag}`} aria-live="polite">
+      <span className="step" id={`done-title${tag}`}>{result.refunded ? "Refunded" : "Done"}</span>
       {result.pick && (
         <div className="product">
           {result.pick.product.image ? (
@@ -630,7 +711,6 @@ function ShelfView({ shelf }: { shelf: Shelf }) {
 function Choose({ result, buying, onBuy, onEdit }: { result: ShopResult; buying: string | null; onBuy: (id: string, anyway?: boolean) => void; onEdit: () => void }) {
   const rec = result.recommended;
   const options = result.options ?? [];
-  const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
   return (
     <section className="sheet" aria-live="polite" aria-labelledby="choose-title">
       <span className="step" id="choose-title">Choose one</span>
@@ -650,64 +730,136 @@ function Choose({ result, buying, onBuy, onEdit }: { result: ShopResult; buying:
           const blocked = (o.wont_pass?.length ?? 0) > 0;
           const isRec = o.product.id === rec?.id && !blocked;
           return (
-            <li key={o.product.id} className={isRec ? "option rec" : blocked ? "option off" : "option"} style={{ "--i": i } as CSSProperties}>
-              {isRec && <span className="badge">Recommended</span>}
-              <div className="product">
-                {o.product.image ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img className="photo" src={o.product.image} alt={o.product.title} style={{ viewTransitionName: vt("photo", o.product.id) }} />
-                ) : (
-                  <div className="photo" aria-hidden />
-                )}
-                <div className="p-info">
-                  <div className="p-title">{o.product.title}</div>
-                  {o.product.url ? (
-                    <a className="p-link" href={o.product.url} target="_blank" rel="noreferrer">{o.product.store} ↗</a>
-                  ) : (
-                    <span className="sub">{o.product.store}</span>
-                  )}
-                  <div className="p-price">{o.total_line ?? money(o.total)}</div>
-                </div>
-              </div>
-              {o.checks.length > 0 && (
-                <span className="chips">
-                  {o.checks.map((c, i) => (
-                    <span key={i} className={`chip ${c.verdict === "checked" ? "ok" : c.verdict === "didnt_match" ? "no" : "ask"}`}>
-                      <span className={`mark small ${c.verdict === "checked" ? "ok" : c.verdict === "didnt_match" ? "no" : "ask"}`} aria-hidden>
-                        {c.verdict === "checked" ? "✓" : c.verdict === "didnt_match" ? "✕" : "?"}
-                      </span>
-                      {cap(c.value === "yes" ? c.attr : c.attr === "size" ? `size ${c.value}` : `${c.attr}: ${c.value}`)}
-                      {c.verdict !== "checked" && <span className="sr-only">{c.verdict === "didnt_match" ? " (doesn't match)" : " (couldn't check)"}</span>}
-                    </span>
-                  ))}
-                </span>
-              )}
-              {o.returns && !blocked && (
-                <p className={o.returns.evidence === "listing" || o.returns.evidence === "policy" ? "returns" : "returns ask"}>
-                  {o.returns.label}
-                  {o.returns.evidence !== "listing" && o.returns.evidence !== "policy" && ". It will ask you before paying."}
-                </p>
-              )}
-              {isRec && rec && <p className="why"><b>Why this one:</b> {rec.reason}{rec.by === "ai" && <span className="ai-tag">AI</span>}</p>}
+            <OptionCard key={o.product.id} o={o} i={i} isRec={isRec} rec={rec}>
               {blocked ? (
-                <>
-                  <p className="wont"><b>Won&apos;t pass:</b> {o.wont_pass!.join(" ")}</p>
-                  {o.can_choose_anyway && (
-                    <button type="button" className="btn secondary" disabled={buying !== null} onClick={() => onBuy(o.product.id, true)}>
-                      {buying === o.product.id ? "PayPal is holding…" : `Choose anyway · ${money(o.total)}`}
-                    </button>
-                  )}
-                </>
+                o.can_choose_anyway && (
+                  <button type="button" className="btn secondary" disabled={buying !== null} onClick={() => onBuy(o.product.id, true)}>
+                    {buying === o.product.id ? "PayPal is holding…" : `Choose anyway · ${money(o.total)}`}
+                  </button>
+                )
               ) : (
                 <button type="button" className={isRec ? "btn primary" : "btn secondary"} disabled={buying !== null} onClick={() => onBuy(o.product.id)}>
                   {buying === o.product.id ? "PayPal is holding…" : `Choose this · ${money(o.total)}`}
                 </button>
               )}
-            </li>
+            </OptionCard>
           );
         })}
       </ul>
       <p className="sub">PayPal holds the money only after you choose, and charges only if every rule checks out.</p>
+      {result.error && <p role="alert" className="alert">{result.error}</p>}
+      <button type="button" className="link" onClick={onEdit}>None of these? Edit request</button>
+    </section>
+  );
+}
+
+// One checked option: the product, its checks, its return terms and why it was recommended. The
+// action (choose, select) comes from the screen showing it.
+function OptionCard({ o, i, isRec, rec, children }: { o: Option; i: number; isRec: boolean; rec?: { reason: string; by: "ai" | "code" } | null; children?: ReactNode }) {
+  const blocked = (o.wont_pass?.length ?? 0) > 0;
+  const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+  return (
+    <li className={isRec ? "option rec" : blocked ? "option off" : "option"} style={{ "--i": i } as CSSProperties}>
+      {isRec && <span className="badge">Recommended</span>}
+      <div className="product">
+        {o.product.image ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img className="photo" src={o.product.image} alt={o.product.title} style={{ viewTransitionName: vt("photo", o.product.id) }} />
+        ) : (
+          <div className="photo" aria-hidden />
+        )}
+        <div className="p-info">
+          <div className="p-title">{o.product.title}</div>
+          {o.product.url ? (
+            <a className="p-link" href={o.product.url} target="_blank" rel="noreferrer">{o.product.store} ↗</a>
+          ) : (
+            <span className="sub">{o.product.store}</span>
+          )}
+          <div className="p-price">{o.total_line ?? money(o.total)}</div>
+        </div>
+      </div>
+      {o.checks.length > 0 && (
+        <span className="chips">
+          {o.checks.map((c, i) => (
+            <span key={i} className={`chip ${c.verdict === "checked" ? "ok" : c.verdict === "didnt_match" ? "no" : "ask"}`}>
+              <span className={`mark small ${c.verdict === "checked" ? "ok" : c.verdict === "didnt_match" ? "no" : "ask"}`} aria-hidden>
+                {c.verdict === "checked" ? "✓" : c.verdict === "didnt_match" ? "✕" : "?"}
+              </span>
+              {cap(c.value === "yes" ? c.attr : c.attr === "size" ? `size ${c.value}` : `${c.attr}: ${c.value}`)}
+              {c.verdict !== "checked" && <span className="sr-only">{c.verdict === "didnt_match" ? " (doesn't match)" : " (couldn't check)"}</span>}
+            </span>
+          ))}
+        </span>
+      )}
+      {o.returns && !blocked && (
+        <p className={o.returns.evidence === "listing" || o.returns.evidence === "policy" ? "returns" : "returns ask"}>
+          {o.returns.label}
+          {o.returns.evidence !== "listing" && o.returns.evidence !== "policy" && ". It will ask you before paying."}
+        </p>
+      )}
+      {isRec && rec && <p className="why"><b>Why this one:</b> {rec.reason}{rec.by === "ai" && <span className="ai-tag">AI</span>}</p>}
+      {blocked && <p className="wont"><b>Won&apos;t pass:</b> {o.wont_pass!.join(" ")}</p>}
+      {children}
+    </li>
+  );
+}
+
+// A cart: one group of options per item. The shopper selects one per item (or skips an item), sees
+// the cart total against the limit, and buys them together. Nothing is held until "Buy these".
+function CartChoose({ result, buying, onBuy, onEdit }: { result: ShopResult; buying: boolean; onBuy: (picks: { line: number; productId: string; anyway: boolean }[]) => void; onEdit: () => void }) {
+  const groups = result.groups ?? [];
+  const passes = (o: Option) => !(o.wont_pass?.length);
+  // Start with each item's recommendation, when it can pass.
+  const [picked, setPicked] = useState<Record<number, string | null>>(() =>
+    Object.fromEntries(groups.map((g) => [g.line, g.recommended && g.options.some((o) => o.product.id === g.recommended!.id && passes(o)) ? g.recommended.id : null])),
+  );
+  const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
+  const chosen = groups.flatMap((g) => {
+    const o = g.options.find((x) => x.product.id === picked[g.line]);
+    return o ? [{ line: g.line, o }] : [];
+  });
+  const total = Math.round(chosen.reduce((sum, x) => sum + x.o.total, 0) * 100) / 100;
+  const over = result.limit !== undefined && Math.round(total * 100) > Math.round(result.limit * 100);
+  return (
+    <section className="sheet" aria-live="polite" aria-labelledby="cart-title">
+      <span className="step" id="cart-title">Choose one per item</span>
+      <p className="title">{groups.length} items, bought together</p>
+      <p className="sub">Each item is held and checked on its own. Your {result.limit !== undefined ? money(result.limit) : ""} limit covers them together.</p>
+      {groups.map((g) => (
+        <div key={g.line} role="group" aria-labelledby={`cart-item-${g.line}`}>
+          <p className="step" id={`cart-item-${g.line}`}>{g.quantity > 1 ? `${g.quantity} × ` : ""}{cap(g.item)}</p>
+          {g.options.length === 0 ? (
+            <p className="sub">Nothing matched your limits for this item, so it will be skipped.</p>
+          ) : (
+            <ul className="options">
+              {g.options.map((o, i) => {
+                const isRec = o.product.id === g.recommended?.id && passes(o);
+                const selected = picked[g.line] === o.product.id;
+                const can = passes(o) || o.can_choose_anyway;
+                return (
+                  <OptionCard key={o.product.id} o={o} i={i} isRec={isRec} rec={g.recommended}>
+                    {can && (
+                      <button type="button" className={selected ? "btn primary" : "btn secondary"} aria-pressed={selected} disabled={buying}
+                        onClick={() => setPicked((p) => ({ ...p, [g.line]: selected ? null : o.product.id }))}>
+                        {selected ? `Selected · ${money(o.total)}` : passes(o) ? `Select · ${money(o.total)}` : `Select anyway · ${money(o.total)}`}
+                      </button>
+                    )}
+                  </OptionCard>
+                );
+              })}
+            </ul>
+          )}
+          {g.options.length > 0 && picked[g.line] === null && <p className="sub">Not buying {g.item}.</p>}
+        </div>
+      ))}
+      <p className={over ? "alert" : "sub"} role={over ? "alert" : undefined}>
+        Together: {money(total)}{result.limit !== undefined ? ` of your ${money(result.limit)} limit` : ""}.{over ? " Choose cheaper options or skip an item." : ""}
+      </p>
+      <button type="button" className="btn primary" disabled={buying || over || chosen.length === 0}
+        onClick={() => onBuy(chosen.map((x) => ({ line: x.line, productId: x.o.product.id, anyway: !passes(x.o) })))}>
+        {buying ? "PayPal is holding…" : chosen.length === 0 ? "Select at least one" : `Buy ${chosen.length === groups.length ? "these" : `${chosen.length} of ${groups.length} items`} · ${money(total)}`}
+      </button>
+      <p className="sub">PayPal holds the money only after you buy, and charges each item only if its rules check out.</p>
       {result.error && <p role="alert" className="alert">{result.error}</p>}
       <button type="button" className="link" onClick={onEdit}>None of these? Edit request</button>
     </section>

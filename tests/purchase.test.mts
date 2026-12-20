@@ -48,3 +48,34 @@ test("each option is bought in its own line item's quantity: the shoes in '2 soc
   // The first line's quantity would buy 2 pairs of shoes; enforcement refuses that.
   assert.ok(wontPass(m, option("checked"), 2).some((why) => /It would buy 2, but you approved 1/.test(why)));
 });
+
+test("a cart is refused before any hold when together it's over the limit, an option can't pass, or an item is picked twice", async () => {
+  process.env.APPROVAL_SECRET ??= "test-secret-that-is-at-least-32-characters-long";
+  const { sealApproval } = await import("../lib/approval.ts");
+  const { purchaseCart } = await import("../lib/purchase.ts");
+  // "running shoes and 2 pairs of socks, under $120, free returns" (free returns applies to both).
+  const m: Mandate = { ...mandate, checkout: { ...mandate.checkout, line_items: [{ description: "running shoes", quantity: 1, source_phrase: null }, { description: "socks", quantity: 2, source_phrase: null }] } };
+  const socks = { ...product, id: "s", title: "Wool Socks", price: 15 } as CatalogProduct;
+  const sockOption = (verdict: "checked" | "couldnt_check"): Candidate => ({ ...option(verdict), product: socks });
+  const group = (line: number, candidates: Candidate[]) => ({ line, funnel: [], shortlist: [], candidates, recommended: null });
+  const choice = (shoes: Candidate, sock: Candidate) => ({
+    approval: sealApproval({ mandate: m, approved_at: "2026-11-07T17:00:00Z" }), search_source: "cart", funnel: [], shortlist: [], candidates: [],
+    recommended: { id: "", reason: "", by: "code" as const }, groups: [group(0, [shoes]), group(1, [sock])],
+  });
+  const both = [{ line: 0, productId: "p" }, { line: 1, productId: "s" }];
+
+  // $92.81 shoes + 2 × $15 socks = $122.81, over $120: nothing is held.
+  const over = await purchaseCart(choice(option("checked"), sockOption("checked")), both);
+  assert.equal(over.status, 400);
+  assert.match(JSON.stringify(over.body), /Together these cost \$122\.81, more than your \$120 limit/);
+
+  // Under the limit, but the socks' free returns couldn't be confirmed: nothing is held.
+  const cheap = { ...option("checked"), product: { ...product, price: 80 } as CatalogProduct };
+  const unconfirmed = await purchaseCart(choice(cheap, sockOption("couldnt_check")), both);
+  assert.equal(unconfirmed.status, 400);
+  assert.match((unconfirmed.body as { error: string }).error, /"Wool Socks" can't pass your rules/);
+
+  // Two options for the same item isn't a cart.
+  const twice = await purchaseCart(choice(cheap, sockOption("checked")), [{ line: 0, productId: "p" }, { line: 0, productId: "p" }]);
+  assert.equal(twice.status, 400);
+});

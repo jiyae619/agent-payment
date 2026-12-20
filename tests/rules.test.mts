@@ -165,3 +165,12 @@ test("a must-have tied to one of several items keeps the tie; a tie to an item t
   const one = normalizeDraft(shoesDraft({ must_haves: [{ attr: "size", value: "8", source_phrase: "size 8", for_item: "running shoes" }] }), shoesText, NOW);
   assert.equal(one.ext.must_haves[0].item, null);
 });
+
+test("readback: in a cart the limit covers everything together, and a tied must-have names its item", () => {
+  const m = normalizeDraft(shoesDraft(), shoesText, NOW);
+  m.checkout.line_items = [{ description: "running shoes", quantity: 1, source_phrase: "running shoes" }, { description: "socks", quantity: 2, source_phrase: null }];
+  m.ext.must_haves = m.ext.must_haves.map((h) => ({ ...h, item: "running shoes" }));
+  const rows = readbackRows(m).map((r) => r.willDo);
+  assert.ok(rows.includes("Up to $120 for everything together · shipping not checked"), rows.join("\n"));
+  assert.ok(rows.includes("Running shoes must be size 8"), rows.join("\n"));
+});

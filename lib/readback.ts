@@ -36,7 +36,8 @@ export function readbackRows(m: Mandate): Row[] {
     // The demo holds the listed item price; shipping and tax aren't known, so the screen doesn't claim them.
     // "for all 3" only when one item is named; with several, each is bought in its own quantity.
     const qty = m.checkout.line_items.length === 1 ? m.checkout.line_items[0].quantity : 1;
-    rows.push({ said: max.source_phrase, willDo: `Up to ${money(max.max)} ${qty > 1 ? `in total for all ${qty}` : "in total"} · shipping not checked`, label: "locked" });
+    const scope = m.checkout.line_items.length > 1 ? "for everything together" : qty > 1 ? `in total for all ${qty}` : "in total";
+    rows.push({ said: max.source_phrase, willDo: `Up to ${money(max.max)} ${scope} · shipping not checked`, label: "locked" });
   }
   for (const li of m.checkout.line_items) {
     rows.push({ said: li.source_phrase, willDo: li.quantity > 1 ? `${li.quantity} × ${li.description} only` : `${cap(li.description)} only`, label: "checked" });
@@ -58,7 +59,7 @@ export function readbackRows(m: Mandate): Row[] {
   }
 
   for (const p of m.ext.must_haves) {
-    rows.push({ said: p.source_phrase, willDo: `Must be ${describe(p.attr, p.value)}`, label: "checked" });
+    rows.push({ said: p.source_phrase, willDo: `${p.item ? `${cap(p.item)} must be` : "Must be"} ${describe(p.attr, p.value)}`, label: "checked" });
   }
   for (const p of m.ext.conditions_of_sale) {
     rows.push({ said: p.source_phrase, willDo: `Store must offer ${describe(p.attr, p.value)}`, label: "checked" });

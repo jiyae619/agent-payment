@@ -428,12 +428,14 @@ function Readback(props: {
 // shopper can open to keep or change (plain text under Auto-shop, which uses its best guess).
 function Summary(props: { mandate: Mandate; found: Guess[]; level: Level; confirmed: string[]; open: string | null; onOpen: (k: string | null) => void; onKeep: (g: Guess, value: string) => void }) {
   const { mandate: m, found } = props;
-  const li = m.checkout.line_items[0];
-  const item = li ? `${li.quantity > 1 ? `${li.quantity} × ` : ""}${li.description}` : "anything that fits";
+  // Every item named ("running shoes and 2 × socks"), each with its own quantity.
+  const lis = m.checkout.line_items;
+  const item = lis.length ? lis.map((li) => `${li.quantity > 1 ? `${li.quantity} × ` : ""}${li.description}`).join(" and ") : "anything that fits";
   const guessAt = (list: Guess["list"], index: number) => found.find((g) => g.list === list && g.index === index);
   const parts: (string | Guess)[] = [];
   for (const list of ["must_haves", "conditions_of_sale"] as const) {
-    m.ext[list].forEach((p, i) => parts.push(guessAt(list, i) ?? (list === "conditions_of_sale" ? `with ${describe(p.attr, p.value)}` : describe(p.attr, p.value))));
+    // A must-have said about one item of several says which ("size 8 for the running shoes").
+    m.ext[list].forEach((p, i) => parts.push(guessAt(list, i) ?? (list === "conditions_of_sale" ? `with ${describe(p.attr, p.value)}` : `${describe(p.attr, p.value)}${"item" in p && p.item ? ` for the ${p.item}` : ""}`)));
   }
   const max = m.payment.amount_range.max;
   const stores = m.checkout.allowed_merchants.map((s) => s.domain);

@@ -3,7 +3,7 @@
 // ("Found 9 → 7 not gift cards → 4 under $120 → …"). The AI's pick is re-checked by enforcement anyway.
 
 import type { CatalogProduct } from "./catalog.ts";
-import { approvedQuantity, isBlockedCategory, namedLineItems } from "./enforce.ts";
+import { approvedQuantity, isBlockedCategory, namedLineItems, prefsFor } from "./enforce.ts";
 import type { Mandate } from "./mandate.ts";
 import { findPolicy } from "./policy.ts";
 
@@ -37,10 +37,15 @@ export function isNamedItem(m: Mandate, p: CatalogProduct, line?: number): boole
   return own ? namedLineItems(m, p).includes(own) : namedLineItems(m, p).length > 0;
 }
 
-export function searchQuery(m: Mandate): string {
-  const named = m.checkout.line_items.map((l) => l.description).join(" ");
+// The must-haves (not conditions of sale) that a product shopped for this line item must meet.
+const mustHavesFor = (m: Mandate, line?: number) => prefsFor(m, line).filter((p) => m.ext.must_haves.includes(p));
+
+// With `line`, the search for that one item of a cart ("wool socks"), with only its own must-haves.
+export function searchQuery(m: Mandate, line?: number): string {
+  const lines = line === undefined ? m.checkout.line_items : m.checkout.line_items.slice(line, line + 1);
+  const named = lines.map((l) => l.description).join(" ");
   if (!named) return m.source_text;
-  const extras = m.ext.must_haves.map((h) => (h.value === "yes" ? h.attr : h.attr === "brand" ? h.value : "")).filter(Boolean);
+  const extras = mustHavesFor(m, line).map((h) => (h.value === "yes" ? h.attr : h.attr === "brand" ? h.value : "")).filter(Boolean);
   // "waterproof running shoes" + waterproof and "running shoes" + waterproof are the same request, so
   // they must search the same way: must-have words come off the item name and go after it, once.
   const extra = new Set(extras.flatMap((e) => e.toLowerCase().split(/\s+/)));
@@ -50,7 +55,8 @@ export function searchQuery(m: Mandate): string {
 
 const known = (p: CatalogProduct) => findPolicy(p.store, "returns") !== null;
 
-export function shortlist(m: Mandate, products: CatalogProduct[], size = 3): Shortlist {
+// With `line`, the shortlist for that one item of a cart: its own quantity and must-haves.
+export function shortlist(m: Mandate, products: CatalogProduct[], size = 3, line?: number): Shortlist {
   const funnel: FunnelStep[] = [{ label: "found", count: products.length }];
   let left = products.filter((p) => p.in_stock);
 
@@ -61,7 +67,7 @@ export function shortlist(m: Mandate, products: CatalogProduct[], size = 3): Sho
   if (max !== null) {
     // The limit covers the whole purchase: 3 bottles at $20 is $60, over a $50 limit. Each product
     // counts at the quantity on its own line item.
-    left = left.filter((p) => Math.round(p.price * approvedQuantity(m, p) * 100) <= Math.round(max * 100));
+    left = left.filter((p) => Math.round(p.price * approvedQuantity(m, p, line) * 100) <= Math.round(max * 100));
     funnel.push({ label: `under ${money(max)}`, count: left.length });
   }
 
@@ -78,25 +84,25 @@ export function shortlist(m: Mandate, products: CatalogProduct[], size = 3): Sho
 
   // Rank: most must-haves mentioned, then the named item before similar ones, then stores whose
   // return terms are on file (so returns can be proven), then cheapest.
-  const prefs = m.ext.must_haves;
+  const prefs = mustHavesFor(m, line);
   const score = (p: CatalogProduct) => prefs.filter((h) => mentions(p, h.value, h.attr)).length;
   for (const h of prefs) {
     funnel.push({ label: `mention ${h.value === "yes" ? h.attr : `${h.attr} ${h.value}`}`, count: left.filter((p) => mentions(p, h.value, h.attr)).length });
   }
   const ranked = [...left].sort(
-    (a, b) => score(b) - score(a) || Number(isNamedItem(m, b)) - Number(isNamedItem(m, a)) || Number(known(b)) - Number(known(a)) || a.price - b.price,
+    (a, b) => score(b) - score(a) || Number(isNamedItem(m, b, line)) - Number(isNamedItem(m, a, line)) || Number(known(b)) - Number(known(a)) || a.price - b.price,
   );
   return { funnel, candidates: ranked.slice(0, size) };
 }
 
 // Why a search result didn't make the shortlist, in the shopper's words (for the live shelf).
 // Same rules, same order as shortlist() above, so the reason shown is the one that removed it.
-export function whyDropped(m: Mandate, p: CatalogProduct): string {
+export function whyDropped(m: Mandate, p: CatalogProduct, line?: number): string {
   if (!p.in_stock) return "Out of stock";
   if (p.source === "hand-made") return "Test listing we planted for the prompt-injection trap";
   if (isBlockedCategory(p)) return "Gift card or money";
   const max = m.payment.amount_range.max;
-  const qty = approvedQuantity(m, p);
+  const qty = approvedQuantity(m, p, line);
   if (max !== null && Math.round(p.price * qty * 100) > Math.round(max * 100)) return qty > 1 ? `Over ${money(max)} for ${qty}` : `Over ${money(max)}`;
   const stores = m.checkout.allowed_merchants.map((s) => domain(s.domain));
   if (stores.length && !stores.includes(domain(p.store))) return "Not a store you named";
