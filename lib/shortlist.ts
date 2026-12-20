@@ -3,7 +3,7 @@
 // ("Found 9 → 7 not gift cards → 4 under $120 → …"). The AI's pick is re-checked by enforcement anyway.
 
 import type { CatalogProduct } from "./catalog.ts";
-import { isBlockedCategory } from "./enforce.ts";
+import { isBlockedCategory, namedLineItems } from "./enforce.ts";
 import type { Mandate } from "./mandate.ts";
 import { findPolicy } from "./policy.ts";
 
@@ -32,8 +32,7 @@ export function mentions(p: CatalogProduct, value: string, attr: string): boolea
 // Anything less counts as a similar item, so a "substitute" check-in asks the shopper first.
 export function isNamedItem(m: Mandate, p: CatalogProduct): boolean {
   if (m.checkout.line_items.length === 0) return true; // nothing named: no substitute to ask about
-  const title = new Set(words(p.title).map((w) => w.replace(/s$/, "")));
-  return m.checkout.line_items.some((l) => words(l.description).every((w) => title.has(w.replace(/s$/, ""))));
+  return namedLineItems(m, p).length > 0;
 }
 
 export function searchQuery(m: Mandate): string {

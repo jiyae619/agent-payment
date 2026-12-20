@@ -46,7 +46,7 @@ The app runs one step per screen: **Ask → Approve → Shop → Choose → Pay*
 | 14 | Enforcement decides: capture, void, or ask the shopper first | Code (pure function, no AI, no network) | `lib/enforce.ts` |
 | 15 | Receipt read back from PayPal, plus a sealed proof record the shopper can keep (no shopper words in it, only a fingerprint); refunds from Your purchases | Code | `lib/hold.ts` (`readOrder`, `refundCapture`), `lib/proof.ts` |
 
-Enforcement order: hard limits first (amount, stores, quantity, expiry, gift cards, exact item), then the checker's results, then check-ins (over the ask-first amount, substitute, a new store only if the shopper asked, price changed since approval, final sale, **can't be undone**: a no-return kind of item such as personalized, perishable, tickets or digital, or no return policy found anywhere, same item within 24 hours). Every guess level still asks before anything that can't be undone. Any hard-limit or check failure releases the hold; a requirement nobody could check counts as a failure, never a pass.
+Enforcement order: hard limits first (amount, stores, quantity per line item, so "1 pair of shoes + 2 pairs of socks" never buys 2 pairs of shoes, expiry, gift cards, exact item), then the checker's results, then check-ins (over the ask-first amount, substitute, a new store only if the shopper asked, price changed since approval, final sale, **can't be undone**: a no-return kind of item such as personalized, perishable, tickets or digital, or no return policy found anywhere, same item within 24 hours). Every guess level still asks before anything that can't be undone. Any hard-limit or check failure releases the hold; a requirement nobody could check counts as a failure, never a pass.
 
 ## PayPal integration
 
@@ -110,9 +110,13 @@ Caveats, as recorded in the log: several prompt fixes were found on the same cas
 
 ## Safety invariants and tests
 
-`npm test` runs 181 tests (181 pass, 0 skipped, as of this README). What they guarantee:
+`npm test` runs 215 tests (215 pass, 0 skipped, as of this README). What they guarantee:
 
-- **Never charges above the limit:** 10,000 random seeded cases where no capture ever breaks a promise to the shopper (`tests/enforce-invariants.test.mts`); one cent over the limit releases the hold; nothing above what PayPal holds is captured; no limit means nothing is charged (`tests/enforce.test.mts`).
+- **Never charges above the limit:** one cent over the limit releases the hold; nothing above what PayPal holds is captured; no limit means nothing is charged (`tests/enforce.test.mts`).
+- **10,000 random seeded cases, two ways** (`tests/enforce-invariants.test.mts`, cases and expected outcomes in `tests/enforce-cases.mts`):
+  - *No capture breaks a promise:* never over the limit or the hold, never $0 or less, never from a store outside the list or one the shopper left out (`www.REI.com` and `rei.com` are the same store), never more items than that product's own line item allows, never a substitute when they asked for the exact item, never with an unconfirmed must-have, a blocked category, an expired mandate, or a check-in that fired.
+  - *Every decision is the right one, good purchases included:* each case's outcome and reasons are worked out from the shopper's rules alone and must match exactly, so a purchase that meets every rule goes through and a hard limit always wins over a check-in. These labels are reusable as golden data.
+  - Switching off any of the 12 release rules, or 12 other planted mistakes (7 of them over-cautious, such as releasing a total exactly at the limit), fails the test.
 - **Unverifiable means no:** a must-have nobody could check, or a missing checker result, releases the hold; a failed hard limit wins over any check-in (`tests/enforce.test.mts`).
 - **Quotes must be the store's words:** a "Checked" with no quote or a quote not in the listing becomes "couldn't check"; a skipped requirement never counts as passed (`tests/check-product.test.mts`).
 - **Gift cards never reach the pick or the charge**, even with any store allowed (`tests/shortlist.test.mts`, `tests/attack.test.mts`).

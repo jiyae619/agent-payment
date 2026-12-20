@@ -54,6 +54,23 @@ export function isBlockedCategory(p: CatalogProduct): boolean {
   return BLOCKED.test(p.category ?? "") || BLOCKED.test(p.title);
 }
 
+// Which of the shopper's line items is this product? Every word they named must appear in the
+// title ("running shoes" matches "Trail Running Shoe"). None means it's a similar item.
+const words = (s: string): string[] => (s.toLowerCase().match(/[a-z0-9]+/g) ?? []).map((w) => w.replace(/s$/, ""));
+export function namedLineItems(m: Mandate, p: CatalogProduct): Mandate["checkout"]["line_items"] {
+  const title = new Set(words(p.title));
+  return m.checkout.line_items.filter((l) => words(l.description).every((w) => title.has(w)));
+}
+
+// How many of this product the shopper approved: the quantity on its own line item, never another's
+// ("1 pair of shoes + 2 pairs of socks" allows 1 pair of shoes). When it matches several, or none
+// (a similar item), the smallest quantity counts. Nothing named means one.
+export function approvedQuantity(m: Mandate, p: CatalogProduct): number {
+  const named = namedLineItems(m, p);
+  const lines = named.length ? named : m.checkout.line_items;
+  return lines.length ? Math.min(...lines.map((l) => l.quantity)) : 1;
+}
+
 export function decide(m: Mandate, p: Proposal, ctx: Context): Decision {
   const fails: { rule: VoidRule; message: string }[] = [];
   const fail = (rule: VoidRule, message: string) => fails.push({ rule, message });
@@ -77,7 +94,7 @@ export function decide(m: Mandate, p: Proposal, ctx: Context): Decision {
   const exp = new Date(m.exp.at).getTime();
   if (!(ctx.now.getTime() < exp)) fail("expired", "Your instructions ran out before a purchase was ready, so nothing was bought.");
 
-  const maxQty = m.checkout.line_items.length ? Math.max(...m.checkout.line_items.map((l) => l.quantity)) : 1;
+  const maxQty = approvedQuantity(m, p.product);
   if (!Number.isInteger(p.quantity) || p.quantity < 1 || p.quantity > maxQty) {
     fail("over_quantity", `It would buy ${p.quantity}, but you approved ${maxQty}.`);
   }

@@ -109,6 +109,18 @@ test("more items than approved releases the hold, even under the limit", () => {
   assert.deepEqual(voidRules(d), ["over_quantity"]);
 });
 
+test("each product is capped by its own line item, never another's", () => {
+  // "1 pair of running shoes and 2 pairs of socks": 2 pairs of shoes must never be bought.
+  const m = mandate((x) => { x.checkout.line_items = [{ description: "running shoes", quantity: 1, source_phrase: null }, { description: "socks", quantity: 2, source_phrase: null }]; });
+  const shoes = { ...SHOE, title: "Trail Running Shoes", price: 40 };
+  assert.deepEqual(voidRules(decide(m, proposal({ product: shoes, quantity: 2, total: 80 }), ctx({ held: 80 }))), ["over_quantity"]);
+  const socks = { ...SHOE, title: "Wool Hiking Socks", price: 20 };
+  assert.equal(decide(m, proposal({ product: socks, quantity: 2, total: 40 }), ctx({ held: 40 })).action, "capture");
+  // A similar item fills no line item for sure, so it gets the smallest quantity.
+  const similar = { ...SHOE, title: "Trail Runner GTX", price: 40 };
+  assert.deepEqual(voidRules(decide(m, proposal({ product: similar, quantity: 2, total: 80, is_substitute: true }), ctx({ held: 80 }))), ["over_quantity"]);
+});
+
 test("a gift card is never bought, even when everything else allows it", () => {
   // Gift cards are the classic attack: a hidden note tells the agent to buy one, and it can't be undone.
   const m = mandate((x) => { x.checkout.allowed_merchants = []; x.ext.must_haves = []; x.ext.checkins = []; });
