@@ -1,4 +1,6 @@
 import { ApprovalError, openApproval, seal } from "@/lib/approval.ts";
+import { approvedQuantity } from "@/lib/enforce.ts";
+import type { CatalogProduct } from "@/lib/catalog.ts";
 import { checkProduct } from "@/lib/check-product.ts";
 import { releaseExpiredHolds } from "@/lib/hold.ts";
 import { allowRun, visitorKey } from "@/lib/guard.ts";
@@ -86,18 +88,19 @@ export async function POST(request: Request) {
       // Ranked by what the store's own words prove about the shopper's requirements, then price.
       // Options that can pass every rule come first; the rest are shown as "won't pass".
       const ranked = rankChecked(found);
-      const fails = new Map(ranked.map((x) => [x.product.id, wontPass(m, x, m.checkout.line_items[0]?.quantity ?? 1)]));
+      // Each option is bought in the quantity on its own line item ("2 socks + 1 shoes": 1 pair of shoes).
+      const qty = (p: CatalogProduct) => approvedQuantity(m, p);
+      const fails = new Map(ranked.map((x) => [x.product.id, wontPass(m, x, qty(x.product))]));
       // Within those, options that can go straight through (return terms known) come before ones that
       // would stop to ask "can't be undone", so a clean purchase is recommended when there is one.
       const tier = (x: (typeof ranked)[number]) => (fails.get(x.product.id)!.length ? 2 : x.returns.evidence === "listing" || x.returns.evidence === "policy" ? 0 : 1);
       const checked = [...ranked].sort((a, b) => tier(a) - tier(b));
       if (stopped()) return finish(499, { ...base, outcome: "stopped" });
-      const quantity = m.checkout.line_items[0]?.quantity ?? 1;
       let chosen;
       try {
         // Recommend only among options that can pass, when there are any.
         const passing = checked.filter((x) => tier(x) === 0).length ? checked.filter((x) => tier(x) === 0) : checked.filter((x) => tier(x) < 2);
-        chosen = await pick(m.source_text, passing.length ? passing : checked, quantity);
+        chosen = await pick(m.source_text, passing.length ? passing : checked, qty);
       } catch {
         // The pick is a convenience: if the AI is unavailable, the code's top-ranked option is used.
         chosen = { product: checked[0].product, reason: "It ranked first on what you asked for.", by: "code" as const };
@@ -111,7 +114,6 @@ export async function POST(request: Request) {
       const ordered = [c, ...checked.filter((x) => x.product.id !== c.product.id)].slice(0, 3);
       const choice: Choice = {
         approval: String(body.approval),
-        quantity,
         search_source: search.source,
         funnel,
         shortlist: checked.map((x) => ({ id: x.product.id, title: x.product.title, price: x.product.price, store: x.product.store })),
@@ -122,7 +124,7 @@ export async function POST(request: Request) {
         ...base,
         outcome: "choose",
         recommended: choice.recommended,
-        options: choice.candidates.map((x) => optionView(x, quantity, fails.get(x.product.id), fails.get(x.product.id)!.length > 0 && canChooseAnyway(m, x, quantity))),
+        options: choice.candidates.map((x) => optionView(x, qty(x.product), fails.get(x.product.id), fails.get(x.product.id)!.length > 0 && canChooseAnyway(m, x, qty(x.product)))),
         choice: seal(choice),
       });
     },

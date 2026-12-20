@@ -39,3 +39,12 @@ test("a shopper can choose anyway when only their own must-haves are unconfirmed
   const pricey = { ...option("couldnt_check"), product: { ...product, price: 150 } as CatalogProduct };
   assert.equal(canChooseAnyway(mandate, pricey, 1), false);
 });
+
+test("each option is bought in its own line item's quantity: the shoes in '2 socks + 1 pair of shoes' are one pair", async () => {
+  const { approvedQuantity } = await import("../lib/enforce.ts");
+  const m: Mandate = { ...mandate, checkout: { ...mandate.checkout, line_items: [{ description: "socks", quantity: 2, source_phrase: null }, { description: "running shoes", quantity: 1, source_phrase: null }] } };
+  assert.equal(approvedQuantity(m, product), 1);
+  assert.deepEqual(wontPass(m, option("checked"), approvedQuantity(m, product)), []);
+  // The first line's quantity would buy 2 pairs of shoes; enforcement refuses that.
+  assert.ok(wontPass(m, option("checked"), 2).some((why) => /It would buy 2, but you approved 1/.test(why)));
+});

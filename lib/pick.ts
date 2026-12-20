@@ -4,6 +4,7 @@
 // re-checks the pick anyway.
 
 import Anthropic from "@anthropic-ai/sdk";
+import type { CatalogProduct } from "./catalog.ts";
 import { zodOutputFormat } from "@anthropic-ai/sdk/helpers/zod";
 import { acceptPick, optionsForAI, PICK_SYSTEM, PickAnswer, pickMessage, type Candidate, type Pick } from "./pick-core.ts";
 import { recorded } from "./recording.ts";
@@ -18,7 +19,7 @@ const EFFORT = "low";
 export type PickModel = { model: string; effort?: "low" | "medium" | "high" };
 
 // `use` lets the model eval run this exact code with other models; the app always uses the default.
-export async function pick(shopperWords: string, candidates: Candidate[], quantity = 1, use: PickModel = { model: MODEL, effort: EFFORT }): Promise<Pick | null> {
+export async function pick(shopperWords: string, candidates: Candidate[], quantity: number | ((p: CatalogProduct) => number) = 1, use: PickModel = { model: MODEL, effort: EFFORT }): Promise<Pick | null> {
   if (candidates.length === 0) return null;
   const { options, codePick } = optionsForAI(candidates);
   if (codePick) return codePick;

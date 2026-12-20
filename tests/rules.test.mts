@@ -142,3 +142,10 @@ test("readback: every limit shows the shopper's own words, and the price limit i
   assert.ok(rows.some((r) => r.label === "never" && /gift cards/.test(r.willDo)), "the gift-card ban is always shown");
   assert.equal(rows.filter((r) => r.label === "locked").length, 1, "only the price is locked by PayPal; nothing else may claim that");
 });
+
+test("readback: with several items named, the limit doesn't claim 'for all' one item's count", () => {
+  const m = normalizeDraft(shoesDraft(), shoesText, NOW);
+  m.checkout.line_items = [{ description: "socks", quantity: 2, source_phrase: "2 pairs of socks" }, { description: "running shoes", quantity: 1, source_phrase: "running shoes" }];
+  const price = readbackRows(m).find((r) => r.willDo.startsWith("Up to $120"));
+  assert.doesNotMatch(price?.willDo ?? "", /for all/);
+});

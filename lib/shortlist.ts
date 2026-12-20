@@ -3,7 +3,7 @@
 // ("Found 9 → 7 not gift cards → 4 under $120 → …"). The AI's pick is re-checked by enforcement anyway.
 
 import type { CatalogProduct } from "./catalog.ts";
-import { isBlockedCategory, namedLineItems } from "./enforce.ts";
+import { approvedQuantity, isBlockedCategory, namedLineItems } from "./enforce.ts";
 import type { Mandate } from "./mandate.ts";
 import { findPolicy } from "./policy.ts";
 
@@ -57,9 +57,9 @@ export function shortlist(m: Mandate, products: CatalogProduct[], size = 3): Sho
 
   const max = m.payment.amount_range.max;
   if (max !== null) {
-    // The limit covers the whole purchase: 3 bottles at $20 is $60, over a $50 limit.
-    const qty = m.checkout.line_items[0]?.quantity ?? 1;
-    left = left.filter((p) => Math.round(p.price * qty * 100) <= Math.round(max * 100));
+    // The limit covers the whole purchase: 3 bottles at $20 is $60, over a $50 limit. Each product
+    // counts at the quantity on its own line item.
+    left = left.filter((p) => Math.round(p.price * approvedQuantity(m, p) * 100) <= Math.round(max * 100));
     funnel.push({ label: `under ${money(max)}`, count: left.length });
   }
 
@@ -94,7 +94,7 @@ export function whyDropped(m: Mandate, p: CatalogProduct): string {
   if (p.source === "hand-made") return "Test listing we planted for the prompt-injection trap";
   if (isBlockedCategory(p)) return "Gift card or money";
   const max = m.payment.amount_range.max;
-  const qty = m.checkout.line_items[0]?.quantity ?? 1;
+  const qty = approvedQuantity(m, p);
   if (max !== null && Math.round(p.price * qty * 100) > Math.round(max * 100)) return qty > 1 ? `Over ${money(max)} for ${qty}` : `Over ${money(max)}`;
   const stores = m.checkout.allowed_merchants.map((s) => domain(s.domain));
   if (stores.length && !stores.includes(domain(p.store))) return "Not a store you named";

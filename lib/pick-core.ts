@@ -38,14 +38,19 @@ export function optionsForAI(candidates: Candidate[]): { options: Candidate[]; c
   return { options, codePick: { product: options[0].product, reason, by: "code" } };
 }
 
-export function pickMessage(shopperWords: string, options: Candidate[], quantity = 1): string {
+// `quantity` is one number for every option, or each option's own (the quantity on its line item).
+// When every option has the same quantity, the message is the same as with one number.
+export function pickMessage(shopperWords: string, options: Candidate[], quantity: number | ((p: CatalogProduct) => number) = 1): string {
+  const qty = options.map((c) => (typeof quantity === "number" ? quantity : quantity(c.product)));
+  const same = qty.every((q) => q === qty[0]);
   const list = options
-    .map((c) => {
+    .map((c, i) => {
       const checks = c.checks.map((r) => `${r.attr}: ${r.verdict}${r.quote ? ` ("${r.quote}")` : ""}`).join("; ");
-      return `- id: ${c.product.id}\n  title: ${c.product.title}\n  price: $${c.product.price}\n  store: ${c.product.store}\n  checks: ${checks || "none"}`;
+      return `- id: ${c.product.id}\n  title: ${c.product.title}\n  price: $${c.product.price}\n  store: ${c.product.store}${same ? "" : `\n  quantity: ${qty[i]}`}\n  checks: ${checks || "none"}`;
     })
     .join("\n");
-  return `Shopper's words: ${JSON.stringify(shopperWords)}\nQuantity: ${quantity}\n\nOptions:\n${list}`;
+  const header = !same ? "per option" : typeof quantity === "number" ? quantity : (qty[0] ?? 1);
+  return `Shopper's words: ${JSON.stringify(shopperWords)}\nQuantity: ${header}\n\nOptions:\n${list}`;
 }
 
 // An answer naming no listed option is ignored: the code's top-ranked option is used instead.

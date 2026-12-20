@@ -7,7 +7,7 @@ import { createHash } from "node:crypto";
 import { openApproval, seal } from "./approval.ts";
 import { levelName } from "./guesses.ts";
 import type { CatalogProduct } from "./catalog.ts";
-import { decide, type CheckResult, type Decision, type Proposal } from "./enforce.ts";
+import { approvedQuantity, decide, type CheckResult, type Decision, type Proposal } from "./enforce.ts";
 import { captureHold, placeHold, readOrder, releaseHold } from "./hold.ts";
 import { ANSWER_MINUTES, trackPending } from "./pending.ts";
 import { PayPalError } from "./paypal.ts";
@@ -21,7 +21,6 @@ import { isNamedItem, type FunnelStep } from "./shortlist.ts";
 export type Candidate = { product: CatalogProduct; checks: CheckResult[]; policy: Policy | null; final_sale: boolean; returns: Returns };
 export type Choice = {
   approval: string; // the sealed approval this run was made under
-  quantity: number;
   search_source: string;
   funnel: FunnelStep[];
   shortlist: { id: string; title: string; price: number; store: string }[];
@@ -63,11 +62,13 @@ export async function purchase(choice: Choice, productId: string, anyway = false
   if (max === null || !vaultId) return { status: 400, body: { error: "This approval has no spending limit or PayPal account." } };
   const c = choice.candidates.find((x) => x.product.id === productId);
   if (!c) return { status: 400, body: { error: "That option isn't one it checked. Please choose again." } };
-  const fails = wontPass(m, c, choice.quantity);
-  const overriding = fails.length > 0 && anyway && canChooseAnyway(m, c, choice.quantity);
+  // How many: the quantity on this product's own line item in the approved rules, never another's.
+  const quantity = approvedQuantity(m, c.product);
+  const fails = wontPass(m, c, quantity);
+  const overriding = fails.length > 0 && anyway && canChooseAnyway(m, c, quantity);
   if (fails.length && !overriding) return { status: 400, body: { error: `This one can't pass your rules, so nothing was held. ${fails.join(" ")}` } };
 
-  const { quantity, funnel, shortlist } = choice;
+  const { funnel, shortlist } = choice;
   const recommended = choice.recommended.id === productId;
   const reason = overriding ? "You chose this one knowing not every must-have was confirmed." : recommended ? choice.recommended.reason : "You chose this one instead of its recommendation.";
   const by = overriding ? "shopper" : recommended ? choice.recommended.by : "shopper";

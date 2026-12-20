@@ -125,3 +125,16 @@ test("each dropped product shows the rule that removed it", () => {
   assert.equal(whyDropped(three, shoe({ id: "q", price: 45 })), "Over $120 for 3", "the limit covers price × quantity");
   assert.equal(whyDropped(m, shoe({ id: "ok", price: 50 })), "Ranked lower");
 });
+
+test("each product counts at its own line item's quantity, never the first line's", () => {
+  // "2 pairs of socks and 1 pair of running shoes, under $120": $90 shoes are 1 × $90, not 2 × $90.
+  const m = mandate((x) => {
+    x.checkout.line_items = [{ description: "socks", quantity: 2, source_phrase: null }, { description: "running shoes", quantity: 1, source_phrase: null }];
+    x.ext.must_haves = [];
+  });
+  const shoes = shoe({ id: "shoes", price: 90 });
+  assert.deepEqual(shortlist(m, [shoes]).candidates.map((p) => p.id), ["shoes"]);
+  assert.equal(whyDropped(m, shoes), "Ranked lower");
+  // $70 socks are 2 × $70 = $140, over the limit.
+  assert.equal(whyDropped(m, shoe({ id: "socks", title: "Wool Socks", price: 70 })), "Over $120 for 2");
+});
