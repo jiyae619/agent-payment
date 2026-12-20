@@ -15,8 +15,8 @@ const mandate = normalizeDraft(
     exact_item_only: { value: false, source_phrase: null },
     ship_to: null,
     must_haves: [
-      { attr: "waterproof", value: "yes", source_phrase: "Waterproof" },
-      { attr: "size", value: "8", source_phrase: "size 8" },
+      { attr: "waterproof", value: "yes", source_phrase: "Waterproof", for_item: null },
+      { attr: "size", value: "8", source_phrase: "size 8", for_item: null },
     ],
     conditions_of_sale: [{ attr: "free returns", value: "yes", source_phrase: "Free returns please" }],
     deliver_by: null,

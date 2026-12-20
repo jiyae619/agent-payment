@@ -26,6 +26,9 @@ export const Pref = z.object({
   attr: z.string(), // e.g. "waterproof", "size", "free returns"
   value: z.string(), // e.g. "yes", "8", "yes"
   source_phrase: SourcePhrase,
+  // Which line item it was said about (its description), when several are named: "size 8" belongs to
+  // the shoes, not the socks. Absent or null = every item.
+  item: z.string().nullable().optional(),
 });
 
 export const Checkin = z.discriminatedUnion("type", [

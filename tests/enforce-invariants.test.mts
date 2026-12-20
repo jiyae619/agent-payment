@@ -10,7 +10,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { decide, type Decision } from "../lib/enforce.ts";
 import type { Checkin } from "../lib/mandate.ts";
-import { approvedQty, expected, HOUR, makeCase, NOW, prng, sameStore, type Case } from "./enforce-cases.mts";
+import { approvedQty, expected, HOUR, makeCase, neededPrefs, NOW, prng, sameStore, type Case } from "./enforce-cases.mts";
 
 const CASES = 10_000;
 const SEED = Number(process.env.SEED ?? 20261107);
@@ -28,6 +28,8 @@ function broken(c: Case, d: Decision): string[] {
     if (!(d.amount <= ctx.held)) out.push("capture exceeds the amount held");
     // A $0 or negative total means the price wasn't read; charging it is never what the shopper approved.
     if (!(d.amount > 0)) out.push("captured a total that isn't a real price");
+    // In a cart, the limit is for everything bought together.
+    if (ctx.cart_total !== undefined && (max === null || !(ctx.cart_total <= max))) out.push("captured while the cart is over the approved limit");
   }
 
   // The store list is a hard limit on its own; the "new store" check-in only matters when there is no list.
@@ -37,12 +39,13 @@ function broken(c: Case, d: Decision): string[] {
   if (captured && (m.checkout.avoid_merchants ?? []).some((s) => sameStore(s.domain, p.product.store))) out.push("captured from a store the shopper chose to leave out");
 
   // Each product is capped by its own line item ("1 shoes + 2 socks" never buys 2 shoes), in whole units.
-  if (captured && !(Number.isInteger(p.quantity) && p.quantity >= 1 && p.quantity <= approvedQty(m, p.product))) out.push("captured more items than approved");
+  if (captured && !(Number.isInteger(p.quantity) && p.quantity >= 1 && p.quantity <= approvedQty(m, p.product, p.line_item))) out.push("captured more items than approved");
 
   // "Exact" means the named item or nothing; a substitute may only be bought under "minimum".
   if (captured && p.is_substitute && m.match_mode === "exact") out.push("captured a substitute when the shopper asked for the exact item");
 
-  const needed = [...m.ext.must_haves, ...m.ext.conditions_of_sale];
+  // Must-haves said about this item or every item, plus every condition of sale.
+  const needed = neededPrefs(m, p.line_item);
   const unproven = needed.some((pref) => p.checks.find((r) => r.attr === pref.attr && r.value === pref.value)?.verdict !== "checked");
   if (captured && unproven) out.push("captured with a must-have that didn't match or couldn't be checked");
 
@@ -52,7 +55,7 @@ function broken(c: Case, d: Decision): string[] {
 
   const has = (t: Checkin["type"]) => m.ext.checkins.some((x) => x.type === t);
   const fired =
-    m.ext.checkins.some((x) => x.type === "over_amount" && p.total > x.value) ||
+    m.ext.checkins.some((x) => x.type === "over_amount" && (ctx.cart_total ?? p.total) > x.value) ||
     (p.is_substitute && has("substitute")) ||
     (has("new_store") && !onList) ||
     (p.price_at_approval !== undefined && p.price_at_approval !== p.product.price) ||

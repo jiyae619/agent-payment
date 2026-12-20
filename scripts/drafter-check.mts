@@ -15,6 +15,7 @@ export type Expect = {
   exact_item?: boolean; // only the item named (match_mode "exact")
   substitute_asked?: boolean; // the shopper's own words ask before a substitute (not just the app's default)
   items?: string[]; // words that must appear in what to buy, e.g. "gift card", so code can see it
+  for_item?: Record<string, string | null>; // must-have words → a word of the item it belongs to (null = every item)
   search_window?: string | null; // words of how long to keep looking; null = not said (a deadline is not a search window)
   new_store_asked?: boolean; // the shopper's own words ask before a new store
   recurrence?: "one_time" | "weekly" | "monthly";
@@ -42,6 +43,12 @@ export function check(m: Mandate, e: Expect): string[] {
   const features = prefText(m.ext.must_haves);
   for (const want of e.must_haves) if (!has(features, want)) problems.push(`must-have "${want}" missing`);
   for (const not of e.not_must_haves ?? []) if (has(features, not)) problems.push(`"${not}" made a hard must-have, but the shopper only asked to be asked`);
+  for (const [want, item] of Object.entries(e.for_item ?? {})) {
+    const pref = m.ext.must_haves.find((p) => has(prefText([p]), want));
+    if (!pref) continue; // already reported as missing above
+    const tied = pref.item ?? null;
+    if (item === null ? tied !== null : !(tied && has(norm(tied), item))) problems.push(`must-have "${want}" tied to ${tied === null ? "every item" : `"${tied}"`}, expected ${item === null ? "every item" : `"${item}"`}`);
+  }
 
   if (e.quantity !== undefined) {
     const qty = m.checkout.line_items.reduce((s, li) => s + li.quantity, 0);

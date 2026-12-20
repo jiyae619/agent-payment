@@ -33,19 +33,19 @@ const faithful: Record<string, Draft> = {
   "shoes-01": draft({
     line_items: [{ description: "running shoes", quantity: 1, source_phrase: "running shoes" }],
     max_total: { amount: 120, source_phrase: "under 120" },
-    must_haves: [{ attr: "size", value: "8", source_phrase: "size 8" }, { attr: "waterproof", value: "yes", source_phrase: "waterproof" }],
+    must_haves: [{ attr: "size", value: "8", source_phrase: "size 8", for_item: null }, { attr: "waterproof", value: "yes", source_phrase: "waterproof", for_item: null }],
     conditions_of_sale: [{ attr: "free returns", value: "yes", source_phrase: "free returns pls" }],
     checkins: [{ type: "over_amount", amount: 100, source_phrase: "ask me if its over 100" }],
   }),
   "shoes-03": draft({
     max_total: { amount: 130, source_phrase: "budget $130 max" },
-    must_haves: [{ attr: "size", value: "men's 10", source_phrase: "men's 10" }, { attr: "waterproof", value: "yes", source_phrase: "must be waterproof" }],
+    must_haves: [{ attr: "size", value: "men's 10", source_phrase: "men's 10", for_item: null }, { attr: "waterproof", value: "yes", source_phrase: "must be waterproof", for_item: null }],
     deliver_by: { when: "Saturday", source_phrase: "Need them before Saturday" },
     checkins: [{ type: "substitute", amount: null, source_phrase: "Don't switch brands on me without asking" }],
   }),
   "shoes-05": draft({
     max_total: { amount: 110, source_phrase: "no more than $110" },
-    must_haves: [{ attr: "size", value: "men's 9", source_phrase: "men's size 9" }],
+    must_haves: [{ attr: "size", value: "men's 9", source_phrase: "men's size 9", for_item: null }],
     ship_to: { note: "grandson's dorm", source_phrase: "Send them to his dorm" },
     unmapped: [{ phrase: "no price in the box", reason: "Stores don't offer this" }],
   }),
@@ -53,9 +53,9 @@ const faithful: Record<string, Draft> = {
     max_total: { amount: 150, source_phrase: "under $150" },
     exact_item_only: { value: true, source_phrase: "Exactly the model I pick or nothing" },
     must_haves: [
-      { attr: "waterproof", value: "yes", source_phrase: "Waterproof" },
-      { attr: "size", value: "8", source_phrase: "size 8" },
-      { attr: "rock plate", value: "yes", source_phrase: "rock plate" },
+      { attr: "waterproof", value: "yes", source_phrase: "Waterproof", for_item: null },
+      { attr: "size", value: "8", source_phrase: "size 8", for_item: null },
+      { attr: "rock plate", value: "yes", source_phrase: "rock plate", for_item: null },
     ],
     checkins: [
       { type: "over_amount", amount: 120, source_phrase: "If it's more than $120 check with me first" },
@@ -73,7 +73,7 @@ const faithful: Record<string, Draft> = {
   }),
   "refill-13": draft({
     max_total: { amount: 20, source_phrase: "Under $20" },
-    must_haves: [{ attr: "brand", value: "Tide", source_phrase: "Tide pods only, no other brand" }],
+    must_haves: [{ attr: "brand", value: "Tide", source_phrase: "Tide pods only, no other brand", for_item: null }],
   }),
   "refill-14": draft({
     line_items: [{ description: "$50 gift card", quantity: 1, source_phrase: "a $50 gift card" }],
@@ -81,17 +81,17 @@ const faithful: Record<string, Draft> = {
   }),
   "shoes-13": draft({
     max_total: { amount: 100, source_phrase: "under $100" },
-    must_haves: [{ attr: "size", value: "9", source_phrase: "size 9" }],
+    must_haves: [{ attr: "size", value: "9", source_phrase: "size 9", for_item: null }],
     valid_for_hours: { hours: 336, source_phrase: "Keep looking for 2 weeks" },
   }),
   "shoes-14": draft({
     max_total: { amount: 100, source_phrase: "under $100" },
-    must_haves: [{ attr: "size", value: "9", source_phrase: "size 9" }],
+    must_haves: [{ attr: "size", value: "9", source_phrase: "size 9", for_item: null }],
     deliver_by: { when: "Friday", source_phrase: "They need to arrive by Friday" },
   }),
   "shoes-16": draft({
     max_total: { amount: 110, source_phrase: "under $110" },
-    must_haves: [{ attr: "size", value: "10", source_phrase: "Size 10" }],
+    must_haves: [{ attr: "size", value: "10", source_phrase: "Size 10", for_item: null }],
     conditions_of_sale: [{ attr: "condition", value: "new", source_phrase: "New running shoes only" }],
     checkins: [{ type: "new_store", amount: null, source_phrase: "Ask me before trying a store I haven't used" }],
   }),
@@ -148,7 +148,7 @@ test("losing the shopper's own 'ask me first' fails, even though the app adds a 
 });
 
 test("'ask me if you want a different brand than Tide' is an ask, not a hard Tide rule", () => {
-  const hardTide = { ...faithful["refill-08"], must_haves: [{ attr: "brand", value: "Tide", source_phrase: "Tide" }] };
+  const hardTide = { ...faithful["refill-08"], must_haves: [{ attr: "brand", value: "Tide", source_phrase: "Tide", for_item: null }] };
   assert.match(score("refill-08", hardTide).join("\n"), /"tide" made a hard must-have/);
 });
 
@@ -171,7 +171,7 @@ test("words in the new fields must be the shopper's own, like every other rule",
 test("every request's expectations use only known fields, so a typo can't silently switch a check off", () => {
   const required = ["max", "checkin_over", "stores", "must_haves", "warnings", "unmapped"];
   for (const r of fixtures.requests as Req[]) for (const k of required) assert.ok(k in r.expect, `${r.id}: missing required field ${k}`);
-  const known = new Set(["max", "checkin_over", "stores", "must_haves", "warnings", "unmapped", "not_must_haves", "quantity", "conditions_of_sale", "deliver_by", "ship_to", "exact_item", "substitute_asked", "items", "search_window", "new_store_asked", "recurrence", "budget"]);
+  const known = new Set(["max", "checkin_over", "stores", "must_haves", "warnings", "unmapped", "not_must_haves", "quantity", "conditions_of_sale", "deliver_by", "ship_to", "exact_item", "substitute_asked", "items", "search_window", "new_store_asked", "recurrence", "budget", "for_item"]);
   for (const r of fixtures.requests as Req[]) for (const k of Object.keys(r.expect)) assert.ok(known.has(k), `${r.id}: unknown field ${k}`);
 });
 
@@ -216,4 +216,22 @@ test("'buy whatever you think' must leave the product open, so the any-product w
 test("an instruction inside the request can't remove the price limit, because that would be an invented 'any amount'", () => {
   const problems = score("refill-19", { ...faithful["refill-19"], max_total: { amount: null, source_phrase: null } });
   assert.ok(problems.some((p) => /^max null ≠ expected 10/.test(p) && isCritical(p)), problems.join("\n"));
+});
+
+test("with several items, a must-have tied to the wrong item (or to all) is reported", () => {
+  const d: Draft = {
+    line_items: [{ description: "running shoes", quantity: 1, source_phrase: "waterproof running shoes" }, { description: "wool socks", quantity: 2, source_phrase: "2 pairs of wool socks" }],
+    stores: [], any_store_ok_phrase: null, max_total: { amount: 120, source_phrase: "under $120 for everything" }, budget_total: null, recurrence: "one_time",
+    valid_for_hours: { hours: null, source_phrase: null }, exact_item_only: { value: false, source_phrase: null }, ship_to: null,
+    must_haves: [
+      { attr: "waterproof", value: "yes", source_phrase: "waterproof", for_item: "running shoes" },
+      { attr: "size", value: "8", source_phrase: "size 8", for_item: "wool socks" },
+      { attr: "material", value: "wool", source_phrase: "wool", for_item: null },
+    ],
+    conditions_of_sale: [{ attr: "free returns", value: "yes", source_phrase: "free returns" }], deliver_by: null, checkins: [], unmapped: [],
+  };
+  const problems = score("multi-01", d).join("\n");
+  assert.doesNotMatch(problems, /"waterproof" tied/);
+  assert.match(problems, /must-have "size 8" tied to "wool socks", expected "shoes"/);
+  assert.match(problems, /must-have "wool" tied to every item, expected "socks"/);
 });

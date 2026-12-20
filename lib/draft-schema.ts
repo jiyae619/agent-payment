@@ -36,6 +36,7 @@ export const Draft = z.object({
       attr: z.string().describe("Lowercase feature name, e.g. 'size', 'waterproof', 'scent'"),
       value: z.string().describe("e.g. '8', 'yes', 'unscented'"),
       source_phrase: Phrase,
+      for_item: z.string().nullable().describe("With several line items: the description of the one it was said about, copied exactly; null if it applies to all"),
     }),
   ),
   conditions_of_sale: z.array(
@@ -101,7 +102,12 @@ export function normalizeDraft(draft: Draft, sourceText: string, now = new Date(
     match_mode: draft.exact_item_only.value ? "exact" : "minimum",
     ship_to: draft.ship_to,
     ext: {
-      must_haves: draft.must_haves,
+      // A must-have tied to an item keeps the tie only if that item is one of the line items; otherwise
+      // it applies to every item (stricter, never looser).
+      must_haves: draft.must_haves.map(({ for_item, ...p }) => ({
+        ...p,
+        item: draft.line_items.length > 1 && draft.line_items.some((li) => li.description === for_item) ? for_item : null,
+      })),
       conditions_of_sale: draft.conditions_of_sale,
       deliver_by: draft.deliver_by ? { date: draft.deliver_by.when, source_phrase: draft.deliver_by.source_phrase } : null,
       checkins,

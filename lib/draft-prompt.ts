@@ -14,6 +14,7 @@ Rules:
 - Product features (size, waterproof, scent, unscented, width) are must_haves. Return policy, condition (new/used) and seller rating are conditions_of_sale.
 - line_items lists only what the shopper actually named. If they leave the choice to you ("whatever you think is good"), leave line_items empty: never write a placeholder item, because an empty list is what tells the shopper the assistant could buy anything.
 - A pack size ("a 30-pack", "box of 12", "6-count") describes one item: quantity stays 1 and the pack size is a must_have (attr "pack size"). quantity is only how many of that item to buy ("two bottles").
+- With two or more line items, set each must_have's for_item to the description of the item it was said about ("waterproof running shoes size 8 and wool socks": waterproof and size 8 → "running shoes", wool → "socks"), copied exactly from line_items. Use null for a must_have that applies to every item, and always null with one item.
 - A person or place to ship to goes in ship_to.
 - Brands: "Tide only" or "no other brand" makes the brand a must_have (attr "brand"). "Ask me if you want a different brand than Tide" is only a substitute check-in: do not make the brand a must_have.
 - Product qualities stated plainly ("eco-friendly", "organic", "unscented") are must_haves, even if hard to verify. Wishes softened with "if possible", "preferably" or "if they have it" are not rules: put them in unmapped.

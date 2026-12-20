@@ -30,9 +30,11 @@ export function mentions(p: CatalogProduct, value: string, attr: string): boolea
 
 // Is this the item the shopper named? Every word of what they named must appear in the title.
 // Anything less counts as a similar item, so a "substitute" check-in asks the shopper first.
-export function isNamedItem(m: Mandate, p: CatalogProduct): boolean {
+// With `line`, it must be that line item ("Wool Socks" is not the running shoes it was shopped for).
+export function isNamedItem(m: Mandate, p: CatalogProduct, line?: number): boolean {
   if (m.checkout.line_items.length === 0) return true; // nothing named: no substitute to ask about
-  return namedLineItems(m, p).length > 0;
+  const own = line === undefined ? undefined : m.checkout.line_items[line];
+  return own ? namedLineItems(m, p).includes(own) : namedLineItems(m, p).length > 0;
 }
 
 export function searchQuery(m: Mandate): string {

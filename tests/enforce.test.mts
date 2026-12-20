@@ -227,3 +227,36 @@ test("choosing anyway never gets past a hard limit: over the limit or a store yo
   assert.equal(decide(mandate(), proposal({ ...unsure, total: 130 }), ctx({ held: 130 })).action, "void");
   assert.equal(decide(mandate(), proposal({ ...unsure, product: { ...SHOE, store: "other.com" } }), ctx()).action, "void");
 });
+
+// A cart: "waterproof running shoes size 8 and 2 pairs of socks, under $120, ask me if it's over $100".
+const cart = () => mandate((x) => {
+  x.checkout.line_items = [{ description: "running shoes", quantity: 1, source_phrase: null }, { description: "socks", quantity: 2, source_phrase: null }];
+  x.ext.must_haves = x.ext.must_haves.map((h) => ({ ...h, item: "running shoes" }));
+});
+const SOCKS: CatalogProduct = { ...SHOE, id: "socks-1", title: "Wool Hiking Socks", category: "socks", attributes: {}, sizes: [], price: 10 };
+
+test("in a cart, the socks don't have to prove the shoes' must-haves", () => {
+  // "size 8, waterproof" was said about the shoes. Holding the socks to it would release every cart.
+  const socks = proposal({ product: SOCKS, quantity: 2, total: 20, checks: [], line_item: 1 });
+  assert.deepEqual(decide(cart(), socks, ctx({ held: 20, cart_total: 100 })), { action: "capture", amount: 20 });
+  // Without knowing which item it was shopped for, every must-have applies (never looser).
+  assert.deepEqual(voidRules(decide(cart(), { ...socks, line_item: undefined }, ctx({ held: 20, cart_total: 115 }))), ["couldnt_check", "couldnt_check"]);
+});
+
+test("in a cart, each item is capped by its own line: 2 pairs of socks, 1 pair of shoes", () => {
+  assert.equal(decide(cart(), proposal({ product: SOCKS, quantity: 2, total: 20, checks: [], line_item: 1 }), ctx({ held: 20, cart_total: 20 })).action, "capture");
+  assert.deepEqual(voidRules(decide(cart(), proposal({ quantity: 2, total: 190, line_item: 0 }), ctx({ held: 190, cart_total: 190 }))), ["over_limit", "over_quantity"]);
+});
+
+test("the limit covers the whole cart: each item under $120 still releases when together they're over", () => {
+  const d = decide(cart(), proposal({ line_item: 0 }), ctx({ cart_total: 135 }));
+  assert.deepEqual(voidRules(d), ["over_limit"]);
+  assert.match(d.action === "void" ? d.reasons[0].message : "", /Together these cost \$135/);
+  // An unreadable cart total never passes.
+  assert.deepEqual(voidRules(decide(cart(), proposal({ line_item: 0 }), ctx({ cart_total: NaN }))), ["over_limit"]);
+});
+
+test("the ask-first amount covers the whole cart: $95 shoes + $20 socks asks above $100", () => {
+  assert.deepEqual(askRules(decide(cart(), proposal({ line_item: 0 }), ctx({ cart_total: 115 }))), ["over_amount"]);
+  assert.equal(decide(cart(), proposal({ total: 80, line_item: 0 }), ctx({ held: 80, cart_total: 100 })).action, "capture");
+});

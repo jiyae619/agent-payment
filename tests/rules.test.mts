@@ -25,8 +25,8 @@ function shoesDraft(overrides: Partial<Draft> = {}): Draft {
     exact_item_only: { value: false, source_phrase: null },
     ship_to: null,
     must_haves: [
-      { attr: "size", value: "8", source_phrase: "size 8" },
-      { attr: "waterproof", value: "yes", source_phrase: "waterproof" },
+      { attr: "size", value: "8", source_phrase: "size 8", for_item: null },
+      { attr: "waterproof", value: "yes", source_phrase: "waterproof", for_item: null },
     ],
     conditions_of_sale: [{ attr: "free returns", value: "yes", source_phrase: "free returns pls" }],
     deliver_by: null,
@@ -148,4 +148,20 @@ test("readback: with several items named, the limit doesn't claim 'for all' one 
   m.checkout.line_items = [{ description: "socks", quantity: 2, source_phrase: "2 pairs of socks" }, { description: "running shoes", quantity: 1, source_phrase: "running shoes" }];
   const price = readbackRows(m).find((r) => r.willDo.startsWith("Up to $120"));
   assert.doesNotMatch(price?.willDo ?? "", /for all/);
+});
+
+test("a must-have tied to one of several items keeps the tie; a tie to an item that isn't there applies to every item", () => {
+  const two = shoesDraft({
+    line_items: [{ description: "running shoes", quantity: 1, source_phrase: "running shoes" }, { description: "socks", quantity: 2, source_phrase: null }],
+    must_haves: [
+      { attr: "size", value: "8", source_phrase: "size 8", for_item: "running shoes" },
+      { attr: "waterproof", value: "yes", source_phrase: "waterproof", for_item: "boots" },
+    ],
+  });
+  const m = normalizeDraft(two, shoesText, NOW);
+  assert.equal(m.ext.must_haves[0].item, "running shoes");
+  assert.equal(m.ext.must_haves[1].item, null, "an unknown item must not loosen the rule: it applies to all");
+  // With one item there is nothing to tie to.
+  const one = normalizeDraft(shoesDraft({ must_haves: [{ attr: "size", value: "8", source_phrase: "size 8", for_item: "running shoes" }] }), shoesText, NOW);
+  assert.equal(one.ext.must_haves[0].item, null);
 });

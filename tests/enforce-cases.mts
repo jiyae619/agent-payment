@@ -56,7 +56,12 @@ export function makeCase(rand: () => number) {
   if (chance(0.6)) checkins.push({ type: "substitute", source_phrase: null });
   if (chance(0.4)) checkins.push({ type: "new_store", source_phrase: null });
 
-  const mustHaves = PREFS.slice(0, 2).filter(() => chance(0.4));
+  // Up to three different line items, each with its own quantity, so a product's cap is its own line's.
+  const lineItems = chance(0.1) ? [] : ITEMS.filter(() => chance(0.5)).concat(pick(ITEMS)).filter((d, i, all) => all.indexOf(d) === i)
+    .map((description) => ({ description, quantity: pick([1, 1, 2, 3]), source_phrase: null }));
+  // In a cart, a must-have is often said about one item ("size 8" for the shoes); the rest apply to all.
+  const mustHaves = PREFS.slice(0, 2).filter(() => chance(0.4))
+    .map((p) => (lineItems.length > 1 && chance(0.6) ? { ...p, item: pick(lineItems).description } : p));
   const conditions = PREFS.slice(2).filter(() => chance(0.3));
   // Store names arrive spelled several ways; the rules must treat them as one store.
   const spell = (d: string) => (chance(0.25) ? pick([`www.${d}`, d.toUpperCase(), ` ${d} `]) : d);
@@ -65,9 +70,7 @@ export function makeCase(rand: () => number) {
   const mandate: Mandate = {
     source_text: "random case",
     checkout: {
-      // Up to three different line items, each with its own quantity, so a product's cap is its own line's.
-      line_items: chance(0.1) ? [] : ITEMS.filter(() => chance(0.5)).concat(pick(ITEMS)).filter((d, i, all) => all.indexOf(d) === i)
-        .map((description) => ({ description, quantity: pick([1, 1, 2, 3]), source_phrase: null })),
+      line_items: lineItems,
       allowed_merchants: merchants(chance(0.3) ? [] : STORES.slice(0, 3)),
       ...(chance(0.15) ? { avoid_merchants: merchants([pick(STORES)]) } : {}),
     },
@@ -108,11 +111,15 @@ export function makeCase(rand: () => number) {
     ...(chance(0.1) ? { final_sale: true } : {}),
     ...(chance(0.3) ? { returns: pick(["listing", "policy", "kind", "unclear", "not_found"] as const) } : {}),
     ...(chance(0.3) ? { price_at_approval: pick([price, price, price + 1]) } : {}),
+    // Shopped for a known line item in a cart (sometimes), so its own quantity and must-haves apply.
+    ...(lineItems.length && chance(0.5) ? { line_item: Math.floor(rand() * lineItems.length) } : {}),
   };
 
   const context: Context = {
     now: new Date(NOW),
     held,
+    // Bought together with other items: the cart total sits near the limit, at it, over it, or unreadable.
+    ...(chance(0.4) ? { cart_total: pick([total, total + cents(1, 60), near, near + 0.01, NaN]) } : {}),
     ...(chance(0.2) ? { recent_purchases: [{ product_id: pick(["p1", "p2", "p3"]), at: new Date(NOW - pick([HOUR, 23 * HOUR, 25 * HOUR])).toISOString() }] } : {}),
   };
 
@@ -121,14 +128,23 @@ export function makeCase(rand: () => number) {
 
 export type Case = ReturnType<typeof makeCase>;
 
-// How many of this product the shopper approved, from their words: the quantity on the line item the
-// product is (every named word in its title), the smallest if it is several or none, 1 if nothing named.
-export function approvedQty(m: Mandate, product: CatalogProduct): number {
+// How many of this product the shopper approved, from their words: the quantity on the line item it was
+// shopped for; without one, the line item it is (every named word in its title), the smallest if it is
+// several or none, 1 if nothing named.
+export function approvedQty(m: Mandate, product: CatalogProduct, line?: number): number {
+  if (line !== undefined && m.checkout.line_items[line]) return m.checkout.line_items[line].quantity;
   const words = (s: string) => (s.toLowerCase().match(/[a-z0-9]+/g) ?? []).map((w) => w.replace(/s$/, ""));
   const title = words(product.title);
   const own = m.checkout.line_items.filter((l) => words(l.description).every((w) => title.includes(w)));
   const lines = own.length ? own : m.checkout.line_items;
   return lines.length ? Math.min(...lines.map((l) => l.quantity)) : 1;
+}
+
+// What this product must prove: must-haves said about its own item or about every item, and every
+// condition of sale. Not knowing its item means all of them.
+export function neededPrefs(m: Mandate, line?: number): Pref[] {
+  const item = line === undefined ? undefined : m.checkout.line_items[line]?.description;
+  return [...m.ext.must_haves.filter((h) => !h.item || item === undefined || h.item === item), ...m.ext.conditions_of_sale];
 }
 
 export type Expected = { action: "capture"; amount: number } | { action: "void" | "ask"; rules: string[] };
@@ -147,17 +163,19 @@ export function expected(c: Case): Expected {
   const hard: string[] = [];
   if (!totalOk) hard.push("bad_total");
   if (max === null) hard.push("no_limit");
-  else if (totalOk && cent(p.total) > cent(max)) hard.push("over_limit");
+  // The limit covers the cart when items are bought together; an unreadable cart total never passes.
+  else if (totalOk && ctx.cart_total === undefined && cent(p.total) > cent(max)) hard.push("over_limit");
+  else if (totalOk && ctx.cart_total !== undefined && !(cent(Math.max(ctx.cart_total, p.total)) <= cent(max))) hard.push("over_limit");
   if (totalOk && !(cent(p.total) <= cent(ctx.held))) hard.push("over_hold");
   if (stores.length > 0 && !onList) hard.push("store_not_allowed");
   if ((m.checkout.avoid_merchants ?? []).some((s) => sameStore(s.domain, p.product.store))) hard.push("store_avoided");
   if (!(NOW < new Date(m.exp.at).getTime())) hard.push("expired");
-  if (!(Number.isInteger(p.quantity) && p.quantity >= 1 && p.quantity <= approvedQty(m, p.product))) hard.push("over_quantity");
+  if (!(Number.isInteger(p.quantity) && p.quantity >= 1 && p.quantity <= approvedQty(m, p.product, p.line_item))) hard.push("over_quantity");
   if (c.blocked) hard.push("blocked_category");
   if (p.is_substitute && m.match_mode === "exact") hard.push("not_exact_item");
 
   const unmet: string[] = [];
-  for (const pref of [...m.ext.must_haves, ...m.ext.conditions_of_sale]) {
+  for (const pref of neededPrefs(m, p.line_item)) {
     const verdict = p.checks.find((r) => r.attr === pref.attr && r.value === pref.value)?.verdict;
     if (verdict === "didnt_match") unmet.push("didnt_match");
     else if (verdict !== "checked") unmet.push("couldnt_check");
@@ -166,7 +184,7 @@ export function expected(c: Case): Expected {
 
   const has = (t: Checkin["type"]) => m.ext.checkins.some((x) => x.type === t);
   const asks: string[] = unmet.map(() => "not_confirmed");
-  for (const x of m.ext.checkins) if (x.type === "over_amount" && cent(p.total) > cent(x.value)) asks.push("over_amount");
+  for (const x of m.ext.checkins) if (x.type === "over_amount" && cent(ctx.cart_total ?? p.total) > cent(x.value)) asks.push("over_amount");
   if (p.is_substitute && has("substitute")) asks.push("substitute");
   if (has("new_store") && !onList) asks.push("new_store");
   if (p.price_at_approval !== undefined && cent(p.price_at_approval) !== cent(p.product.price)) asks.push("price_changed");
