@@ -115,6 +115,18 @@ test("a store named by its brand isn't flagged: 'Brooks' names brooksrunning.com
   assert.ok(ids(text, other).includes("store_not_named"));
 });
 
+test("a brand's store is its real site, not a guessed one: 'Brooks' is brooksrunning.com (found in the Dec 22 eval)", () => {
+  // brooks.com is another company: keeping it would block the store the shopper named and allow a stranger.
+  const stores = (text: string, domain: string) =>
+    normalizeDraft(shoesDraft({ stores: [{ domain, source_phrase: null }] }), text, NOW).checkout.allowed_merchants.map((s) => s.domain);
+  for (const guess of ["brooks.com", "www.brooks.com", "Brooks.com"])
+    assert.deepEqual(stores("Only buy from Nike or Brooks directly", guess), ["brooksrunning.com"]);
+  // An address the shopper typed is never replaced, and other stores are left alone.
+  assert.deepEqual(stores("only from www.brooks.com.", "brooks.com"), ["brooks.com"]);
+  assert.deepEqual(stores("a shirt from Brooks Brothers", "brooksbrothers.com"), ["brooksbrothers.com"]);
+  assert.deepEqual(stores("from brooksrunning.com", "brooks.com"), ["brooksrunning.com"]);
+});
+
 test("safe defaults: it asks before substitutes, but before a new store only when the shopper asked", () => {
   // A default new-store question made almost every run stop to ask about an ordinary store.
   const m = normalizeDraft(shoesDraft(), shoesText, NOW);

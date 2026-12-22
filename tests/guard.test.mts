@@ -7,17 +7,17 @@ import { allowRun, resetGuard, visitorKey, PER_VISITOR_PER_HOUR, PER_DAY } from 
 
 beforeEach(resetGuard);
 
-test("a normal visitor's runs are allowed, then they're stopped for the rest of the hour", () => {
-  for (let i = 0; i < PER_VISITOR_PER_HOUR; i++) assert.equal(allowRun("a", 1000), null);
-  assert.match(allowRun("a", 1000) ?? "", /wait a bit/);
-  assert.equal(allowRun("b", 1000), null, "another visitor isn't affected");
-  assert.equal(allowRun("a", 1000 + 60 * 60 * 1000), null, "allowed again after an hour");
+test("a normal visitor's runs are allowed, then they're stopped for the rest of the hour", async () => {
+  for (let i = 0; i < PER_VISITOR_PER_HOUR; i++) assert.equal(await allowRun("a", 1000), null);
+  assert.match((await allowRun("a", 1000)) ?? "", /wait a bit/);
+  assert.equal(await allowRun("b", 1000), null, "another visitor isn't affected");
+  assert.equal(await allowRun("a", 1000 + 60 * 60 * 1000), null, "allowed again after an hour");
 });
 
-test("the whole demo stops at the daily ceiling, however many visitors there are", () => {
-  for (let i = 0; i < PER_DAY; i++) assert.equal(allowRun(`v${i}`, 5000), null);
-  assert.match(allowRun("new", 5000) ?? "", /today's limit/);
-  assert.equal(allowRun("new", 5000 + 24 * 60 * 60 * 1000), null, "resets the next day");
+test("the whole demo stops at the daily ceiling, however many visitors there are", async () => {
+  for (let i = 0; i < PER_DAY; i++) assert.equal(await allowRun(`v${i}`, 5000), null);
+  assert.match((await allowRun("new", 5000)) ?? "", /today's limit/);
+  assert.equal(await allowRun("new", 5000 + 24 * 60 * 60 * 1000), null, "resets the next day");
 });
 
 test("the visitor is the first address Render forwards", () => {

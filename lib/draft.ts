@@ -10,6 +10,7 @@ import { recorded } from "./recording.ts";
 
 // Chosen by the model eval (eval/LOG.md, Round 4): the only model with zero critical errors.
 // High effort (Sonnet 5's default): at medium it wrote brooks.com for "Brooks" (eval/LOG.md, Round 6).
+// High did too in Round 14, so lib/brand-sites.ts now corrects that in code.
 // Haiku 5.5 re-checked in Round 13: one critical error at medium and at high (quantity 0), so Sonnet stays.
 const MODEL = "claude-sonnet-5";
 const EFFORT: DraftModel["effort"] = "high";

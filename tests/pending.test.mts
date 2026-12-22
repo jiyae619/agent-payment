@@ -7,15 +7,15 @@ import { ANSWER_MINUTES, expiredPending, settlePending, trackPending } from "../
 
 const MIN = 60 * 1000;
 
-test("an unanswered hold is due for release after the answer window, and only once", () => {
-  trackPending("auth-1", 0);
-  assert.deepEqual(expiredPending(ANSWER_MINUTES * MIN - 1), [], "not before the window ends");
-  assert.deepEqual(expiredPending(ANSWER_MINUTES * MIN), ["auth-1"]);
-  assert.deepEqual(expiredPending(ANSWER_MINUTES * MIN + 5 * MIN), [], "never released twice");
+test("an unanswered hold is due for release after the answer window, and only once", async () => {
+  await trackPending("auth-1", 0);
+  assert.deepEqual(await expiredPending(ANSWER_MINUTES * MIN - 1), [], "not before the window ends");
+  assert.deepEqual(await expiredPending(ANSWER_MINUTES * MIN), ["auth-1"]);
+  assert.deepEqual(await expiredPending(ANSWER_MINUTES * MIN + 5 * MIN), [], "never released twice");
 });
 
-test("an answered hold is never released by the sweep", () => {
-  trackPending("auth-2", 0);
-  settlePending("auth-2");
-  assert.deepEqual(expiredPending(ANSWER_MINUTES * MIN * 2), []);
+test("an answered hold is never released by the sweep", async () => {
+  await trackPending("auth-2", 0);
+  await settlePending("auth-2");
+  assert.deepEqual(await expiredPending(ANSWER_MINUTES * MIN * 2), []);
 });

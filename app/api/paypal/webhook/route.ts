@@ -23,7 +23,7 @@ export async function POST(request: Request) {
 
   if (!(WEBHOOK_EVENTS as readonly string[]).includes(event.event_type)) return Response.json({ ok: true, ignored: event.event_type });
   const e = toEvent(event);
-  const fresh = recordEvent(e);
+  const fresh = await recordEvent(e);
   console.log(`[webhook] ${e.type} order=${e.order_id ?? "-"} proof=${e.custom_id ?? "-"} status=${e.status ?? "-"}${fresh ? "" : " (repeat)"}`);
   return Response.json({ ok: true });
 }

@@ -208,7 +208,12 @@ async function buyOne(a: {
     // only accepts this sealed record, which also carries the proof so far.
     log(`It asked you first: ${decision.checkins.map((x) => x.message).join(" ")}`);
     const proof = record(decision, { ...ids, status: hold.status });
-    const expires = trackPending(hold.authorizationId);
+    // If the hold can't be recorded, don't leave the shopper's money held with nothing to release it.
+    const expires = await trackPending(hold.authorizationId).catch(async (err) => {
+      console.error(`[purchase] couldn't record the unanswered hold ${hold.authorizationId}: ${(err as Error).message}`);
+      await releaseHold(hold.authorizationId);
+      throw new Error("We couldn't save this question, so PayPal released the hold. Nothing was charged.");
+    });
     const pending = seal({ authorizationId: hold.authorizationId, orderId: hold.orderId, amount: proposal.total, limit: max, title: c.product.title, proof, expires_at: expires });
     return { status: 200, body: { ...shown, outcome: "ask", decision, paypal, pending, proof_id: proofId, answer_minutes: ANSWER_MINUTES } };
   } catch (err) {

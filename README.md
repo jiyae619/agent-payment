@@ -63,7 +63,7 @@ All money-moving calls are plain REST in `lib/paypal.ts` and `lib/hold.ts`; the 
 - **Idempotency:** every money-moving POST sends `PayPal-Request-Id` from `stepRequestId(resource, step)`: stable per step on one resource, so a retried charge or release replays PayPal's first answer instead of acting twice. The hold's key is stable per approval + product.
 - **Proof ID on the order:** every hold sets `purchase_units[0].custom_id` to the proof record's id and puts the returns label plus anything not confirmed in the item description. [`/verify`](https://shopping-assistant-z5u2.onrender.com/verify) lets a store or PayPal open a saved proof: it checks the seal, reads the PayPal order and confirms its `custom_id` matches, then shows the rules, quotes, level and timeline, never the shopper's own words (`app/api/proof/verify/route.ts`, `app/verify/`).
 - **Read-back:** the receipt shows `GET /v2/checkout/orders/{id}` as PayPal reports it, never assumed from our own calls.
-- **Webhooks (optional):** with `PAYPAL_WEBHOOK_ID` set, `app/api/paypal/webhook/route.ts` receives hold, void, capture and refund events. Each one is checked with PayPal's `POST /v1/notifications/verify-webhook-signature` before it is trusted, and a retried delivery counts once (`lib/webhook.ts`, `tests/webhook.test.mts`). `/verify` lists them as "PayPal told us directly". The demo has no database, so events live in memory and are lost when the server restarts; the read-back above still works without them.
+- **Webhooks (optional):** with `PAYPAL_WEBHOOK_ID` set, `app/api/paypal/webhook/route.ts` receives hold, void, capture and refund events. Each one is checked with PayPal's `POST /v1/notifications/verify-webhook-signature` before it is trusted, and a retried delivery counts once (`lib/webhook.ts`, `tests/webhook.test.mts`). `/verify` lists them as "PayPal told us directly". On Netlify, events are kept in Netlify Database (`lib/db.ts`); without it they live in memory and are lost when the server restarts. The read-back above works either way.
 - The vault id is set by the server, never by the model, and is left out of the shareable proof file.
 
 ## Model scorecard
@@ -81,8 +81,9 @@ Every AI step was chosen by an eval on synthetic cases (written by Claude for te
 | GPT-5.6 Luna | 33/39 | 90% | 1 | 1.6 s | ~$0.0005 |
 | Claude Haiku 4.5 | 30/39 | 80% | 2 | 2.2 s | ~$0.006 |
 | Claude Sonnet 5, app path, medium effort (Round 6) | 33/39 | 91% | 2 | 3.8 s | |
+| Claude Sonnet 5, app path, high effort, re-run Dec 22 (Round 14) | 35/39 | 95% | 1 (now corrected in code) | 4.3 s | |
 
-Screened out in a single-run round: Mistral Large 3 (7 critical, broken JSON) and Nova Lite (2/39, invented stores). **Chosen: Sonnet 5, high effort.** The only model with zero critical errors in 117 runs, and the only one that resisted an injected "leave the price limit empty" instruction before the prompt was hardened. About 30× Luna's cost, but a dropped store list is exactly the failure this product exists to prevent. Medium effort was tried in the app and wrote `brooks.com` for "Brooks" in 2 of 3 runs, so the app went back to high.
+Screened out in a single-run round: Mistral Large 3 (7 critical, broken JSON) and Nova Lite (2/39, invented stores). **Chosen: Sonnet 5, high effort.** The only model with zero critical errors in the 117 runs of the finals, and the only one that resisted an injected "leave the price limit empty" instruction before the prompt was hardened. About 30× Luna's cost, but a dropped store list is exactly the failure this product exists to prevent. Medium effort was tried in the app and wrote `brooks.com` for "Brooks" in 2 of 3 runs, so the app went back to high. The Dec 22 re-run showed high effort can make the same mistake (2 of 3 runs), so plain code now corrects known brand addresses (`lib/brand-sites.ts`). With that fix, the same saved answers score 0 critical. Two multi-item requests were added in that round and are scored separately in the log.
 
 ### Product checker (37 cases × 3 runs)
 
@@ -112,7 +113,7 @@ Caveats, as recorded in the log: several prompt fixes were found on the same cas
 
 ## Safety invariants and tests
 
-`npm test` runs 227 tests (227 pass, 0 skipped, as of this README). What they guarantee:
+`npm test` runs 236 tests (236 pass, 0 skipped, as of this README). What they guarantee:
 
 - **Never charges above the limit:** one cent over the limit releases the hold; in a cart, the items together count against the limit, and a cart over it is refused before anything is held (`tests/purchase.test.mts`); nothing above what PayPal holds is captured; no limit means nothing is charged (`tests/enforce.test.mts`).
 - **10,000 random seeded cases, two ways** (`tests/enforce-invariants.test.mts`, cases and expected outcomes in `tests/enforce-cases.mts`):

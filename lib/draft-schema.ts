@@ -3,6 +3,7 @@
 // the app, not the model, sets the expiry time, safe default check-ins and the payment account.
 
 import { z } from "zod";
+import { brandSite } from "./brand-sites.ts";
 import { DEFAULT_CHECKINS, Mandate, type Checkin } from "./mandate.ts";
 
 const Phrase = z.string().nullable().describe("Exact words copied from the request, or null if none");
@@ -86,7 +87,7 @@ export function normalizeDraft(draft: Draft, sourceText: string, now = new Date(
     source_text: sourceText,
     checkout: {
       line_items: draft.line_items.map((li) => ({ ...li, quantity: Math.max(1, li.quantity) })),
-      allowed_merchants: draft.stores.map((s) => ({ domain: s.domain.toLowerCase(), source_phrase: s.source_phrase })),
+      allowed_merchants: draft.stores.map((s) => ({ domain: brandSite(s.domain, sourceText), source_phrase: s.source_phrase })),
     },
     payment: {
       amount_range: {

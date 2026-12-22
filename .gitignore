@@ -55,3 +55,6 @@ next-env.d.ts
 
 # Disk cache (lib/disk-cache.ts): saved policy pages, policy readings and product checks
 /data/cache/
+
+# Netlify CLI state and its local database
+.netlify/

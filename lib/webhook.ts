@@ -2,9 +2,10 @@
 // Every event is checked with PayPal's own verify-webhook-signature call before it is trusted,
 // so a forged POST can't make a purchase look paid.
 //
-// The demo keeps no database, so events live in memory: enough to show on /verify that PayPal
-// confirmed a charge, and lost when the server restarts or sleeps. A real deployment would store them.
+// Events are kept in the database when there is one (lib/db.ts), else in memory: enough to show on
+// /verify that PayPal confirmed a charge, and lost when the server restarts or sleeps.
 
+import { sql } from "./db.ts";
 import { paypal, type Json } from "./paypal.ts";
 
 export const WEBHOOK_EVENTS = [
@@ -51,14 +52,24 @@ export function toEvent(event: Json): WebhookEvent {
   };
 }
 
-export function recordEvent(e: WebhookEvent): boolean {
+export async function recordEvent(e: WebhookEvent): Promise<boolean> {
+  if (sql) {
+    const added = await sql`INSERT INTO webhook_events (id, type, at, order_id, custom_id, status, amount)
+      VALUES (${e.id}, ${e.type}, ${e.at}, ${e.order_id}, ${e.custom_id}, ${e.status}, ${e.amount})
+      ON CONFLICT (id) DO NOTHING RETURNING id`;
+    return added.length > 0;
+  }
   if (events.some((x) => x.id === e.id)) return false; // PayPal retries deliveries; keep each once
   events.push(e);
   if (events.length > MAX_EVENTS) events.splice(0, events.length - MAX_EVENTS);
   return true;
 }
 
-export function eventsFor(orderId: string | null, proofId: string | null): WebhookEvent[] {
+export async function eventsFor(orderId: string | null, proofId: string | null): Promise<WebhookEvent[]> {
+  if (sql) {
+    return await sql<WebhookEvent>`SELECT id, type, at, order_id, custom_id, status, amount FROM webhook_events
+      WHERE order_id = ${orderId} OR custom_id = ${proofId} ORDER BY at`;
+  }
   return events.filter((e) => (orderId && e.order_id === orderId) || (proofId && e.custom_id === proofId));
 }
 

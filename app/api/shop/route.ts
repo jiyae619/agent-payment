@@ -39,7 +39,7 @@ export async function POST(request: Request) {
   const max = m.payment.amount_range.max;
   const vaultId = m.payment.vault_id;
   if (max === null || !vaultId) return Response.json({ error: "This approval has no spending limit or PayPal account." }, { status: 400 });
-  const limited = allowRun(visitorKey(request));
+  const limited = await allowRun(visitorKey(request));
   if (limited) return Response.json({ error: limited }, { status: 429 });
 
   const encoder = new TextEncoder();

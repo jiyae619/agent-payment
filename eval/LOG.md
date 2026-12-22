@@ -330,3 +330,20 @@ Owner's rule: use the cheaper model (Haiku 5.5, about 1/18 the cost of Sonnet 5)
 Also new: a disk cache (`lib/disk-cache.ts`, `data/cache/`, gitignored) for policy pages (7 days), policy readings and product checks (keyed by model, prompt and input, so a change never reuses an old answer). Only the AI's raw answer is saved; quote checks and decisions run in code every time. Off in every eval (`DISK_CACHE=0`). In the app, a restart then the same request reused 4 of 6 checks and the policy readings (shopping step 11.4 s → 8.7 s); the other 2 were new listings from search.
 
 Cost of this round: about $0.30 on the Anthropic key.
+
+## Round 14 — Drafter re-run after multi-item carts (Dec 22)
+
+The full drafter set on the app's exact setup (Sonnet 5, high effort), with two new multi-item requests (`multi-01`, `multi-02`): 41 × 3 = 123 runs, `npm run fixtures -- --runs=3`. Since Round 6 the prompt gained one rule, tying each must-have to its item. Synthetic data, not user research.
+
+| Scored | pass^3 | Single runs | Cases with a critical error | Avg time |
+|---|---|---|---|---|
+| As run, all 41 | 35/41 | 113/123 (92%) | **1** | 4.3 s |
+| As run, the original 39 | 35/39 | 111/117 (95%) | **1** | |
+| Same answers rescored after the fixes below, all 41 | 37/41 | 118/123 (96%) | **0** | |
+
+The last row is the saved answers of this run put through the new code and answer key, not a new run of the model.
+
+- **Critical, `shoes-07`, 2 of 3 runs:** `brooks.com` for "Brooks", the mistake that moved the app back to high effort in Round 6. High effort doesn't reliably prevent it. `brooks.com` is an automation company, so the store the shopper named would be blocked and a stranger allowed. **Fixed in code:** `lib/brand-sites.ts` maps a known wrong guess to the brand's real store, unless the shopper typed that address. It covers only the brands listed (Brooks, Altra); any other brand still depends on the model.
+- **Answer key corrected, `multi-02`:** it required "Tide" as a must-have, and failed 3 of 3. The prompt makes a brand a must-have only for "Tide only" or "no other brand", and `refill-16` ("30-pack of tide pods") already accepts Tide in the item name. A different brand still asks first, as a substitute.
+- **Item tying:** in all 6 multi-item runs, every must-have drafted was tied to the right item and the quantities were right.
+- **Not fixed, none critical:** `multi-01` left "wool" in the item name only (1 of 3) and `shoes-08` did the same with "waterproof" (1 of 3), so the listing isn't checked for them; `refill-07` invented ship-to "the shop" (2 of 3); `refill-09` made "asap" a deadline (1 of 3).

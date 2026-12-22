@@ -49,22 +49,22 @@ test("a signed event is accepted", async () => {
   assert.equal(await verifyWebhook(SIGNED, capture("WH-1", "ORDER-1", "okp_1"), "HOOK-1"), true);
 });
 
-test("PayPal's retried delivery of the same event counts once", () => {
+test("PayPal's retried delivery of the same event counts once", async () => {
   resetEvents();
   const e = toEvent(capture("WH-2", "ORDER-2", "okp_2"));
-  assert.equal(recordEvent(e), true);
-  assert.equal(recordEvent(e), false);
-  assert.equal(eventsFor("ORDER-2", null).length, 1);
+  assert.equal(await recordEvent(e), true);
+  assert.equal(await recordEvent(e), false);
+  assert.equal((await eventsFor("ORDER-2", null)).length, 1);
 });
 
-test("events attach to their own order and proof only", () => {
+test("events attach to their own order and proof only", async () => {
   resetEvents();
-  recordEvent(toEvent(capture("WH-3", "ORDER-3", "okp_3")));
-  recordEvent(toEvent(capture("WH-4", "ORDER-4", "okp_4")));
-  assert.deepEqual(eventsFor("ORDER-3", null).map((e) => e.id), ["WH-3"]);
-  assert.deepEqual(eventsFor(null, "okp_4").map((e) => e.id), ["WH-4"]);
-  assert.equal(eventsFor("ORDER-9", "okp_9").length, 0);
-  const e = eventsFor("ORDER-3", null)[0];
+  await recordEvent(toEvent(capture("WH-3", "ORDER-3", "okp_3")));
+  await recordEvent(toEvent(capture("WH-4", "ORDER-4", "okp_4")));
+  assert.deepEqual((await eventsFor("ORDER-3", null)).map((e) => e.id), ["WH-3"]);
+  assert.deepEqual((await eventsFor(null, "okp_4")).map((e) => e.id), ["WH-4"]);
+  assert.equal((await eventsFor("ORDER-9", "okp_9")).length, 0);
+  const e = (await eventsFor("ORDER-3", null))[0];
   assert.equal(e.amount, 54.99);
   assert.equal(e.status, "COMPLETED");
 });

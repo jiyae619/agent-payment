@@ -25,7 +25,7 @@ export async function POST(request: Request) {
       paypal = null; // PayPal didn't answer; the seal check still stands
     }
   }
-  // What PayPal told us itself, through signed webhooks (kept in memory, so recent ones only).
-  const webhooks = intact ? eventsFor(proof.paypal?.order_id ?? null, proof.id ?? null) : [];
+  // What PayPal told us itself, through signed webhooks (lib/webhook.ts).
+  const webhooks = intact ? await eventsFor(proof.paypal?.order_id ?? null, proof.id ?? null) : [];
   return Response.json({ intact, paypal, webhooks });
 }

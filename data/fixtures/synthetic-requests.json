@@ -219,7 +219,7 @@
     {
       "id": "multi-02", "persona": "p09", "scenario": "refill",
       "text": "Tide laundry pods and 2 bottles of unscented dish soap, $50 max total",
-      "expect": { "max": 50, "checkin_over": null, "stores": [], "items": ["laundry pods", "dish soap"], "must_haves": ["tide", "unscented"], "for_item": { "tide": "pods", "unscented": "dish soap" }, "quantity": 3, "conditions_of_sale": [], "deliver_by": null, "search_window": null, "ship_to": null, "exact_item": false, "substitute_asked": false, "new_store_asked": false, "recurrence": "one_time", "warnings": [], "unmapped": [] }
+      "expect": { "max": 50, "checkin_over": null, "stores": [], "items": ["laundry pods", "dish soap"], "must_haves": ["unscented"], "for_item": { "unscented": "dish soap" }, "quantity": 3, "conditions_of_sale": [], "deliver_by": null, "search_window": null, "ship_to": null, "exact_item": false, "substitute_asked": false, "new_store_asked": false, "recurrence": "one_time", "warnings": [], "unmapped": [] }
     }
   ]
 }

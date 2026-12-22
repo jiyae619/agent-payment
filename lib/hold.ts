@@ -1,8 +1,8 @@
 // PayPal steps for one purchase: hold the money for the real item, then take it or release it.
 // Only plain code calls these, after enforcement decides; the AI never reaches them.
 
-import { expiredPending } from "./pending.ts";
-import { authorizationFrom, money, paypal, stepRequestId, vaultedHoldOrderBody, type Json } from "./paypal.ts";
+import { expiredPending, trackPending } from "./pending.ts";
+import { authorizationFrom, money, paypal, PayPalError, stepRequestId, vaultedHoldOrderBody, type Json } from "./paypal.ts";
 
 export type Hold = { orderId: string; authorizationId: string; amount: number; status: string };
 
@@ -66,14 +66,24 @@ export async function refundCapture(captureId: string) {
 }
 
 // Release holds whose "asks you first" question went unanswered (lib/pending.ts). Called at the start
-// of each shopping request, so stale holds don't sit on anyone's money while the server is awake.
+// of each shopping request, and on Netlify also on a schedule (netlify/functions/release-holds.mts),
+// so stale holds don't sit on anyone's money. It never stops the request that called it.
 export async function releaseExpiredHolds() {
-  for (const id of expiredPending()) {
+  let due: string[];
+  try {
+    due = await expiredPending();
+  } catch (err) {
+    return console.error(`[hold] couldn't read the unanswered holds: ${(err as Error).message}`);
+  }
+  for (const id of due) {
     try {
       await releaseHold(id);
       console.info(`[hold] released an unanswered hold after the answer window: ${id}`);
     } catch (err) {
       console.error(`[hold] couldn't release unanswered hold ${id}: ${(err as Error).message}`);
+      // PayPal refusing (already charged or released) is final; an outage gets another try later.
+      const refused = err instanceof PayPalError && (err.status === 404 || err.status === 422);
+      if (!refused) await trackPending(id).catch(() => {});
     }
   }
 }

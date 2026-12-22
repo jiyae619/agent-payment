@@ -47,12 +47,12 @@ test("on: a different input is never answered with another input's recording", a
   delete process.env.RECORDING_MODE;
 });
 
-test("the run limit still applies to the public demo; only recording mode lifts it", () => {
+test("the run limit still applies to the public demo; only recording mode lifts it", async () => {
   resetGuard();
   delete process.env.RECORDING_MODE;
-  for (let i = 0; i < PER_VISITOR_PER_HOUR; i++) allowRun("a", 1000);
-  assert.match(allowRun("a", 1000) ?? "", /wait a bit/);
+  for (let i = 0; i < PER_VISITOR_PER_HOUR; i++) await allowRun("a", 1000);
+  assert.match((await allowRun("a", 1000)) ?? "", /wait a bit/);
   process.env.RECORDING_MODE = "1";
-  assert.equal(allowRun("a", 1000), null);
+  assert.equal(await allowRun("a", 1000), null);
   delete process.env.RECORDING_MODE;
 });

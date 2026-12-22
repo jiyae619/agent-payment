@@ -16,7 +16,8 @@ export async function POST(request: Request) {
     return Response.json({ error: err instanceof ApprovalError ? err.message : "This purchase couldn't be read." }, { status: 400 });
   }
   const now = () => new Date().toISOString();
-  settlePending(p.authorizationId);
+  // Best effort: the seal's own expiry already stops a late charge, and the sweep can't release a charged hold.
+  await settlePending(p.authorizationId).catch((err) => console.error(`[hold] couldn't clear ${p.authorizationId}: ${(err as Error).message}`));
   // A late "Pay" can't charge: once the answer window ends, the hold is released instead.
   const late = p.expires_at !== undefined && Date.now() > p.expires_at;
 
