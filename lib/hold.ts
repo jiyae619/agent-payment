@@ -7,13 +7,16 @@ import { authorizationFrom, money, paypal, PayPalError, stepRequestId, vaultedHo
 export type Hold = { orderId: string; authorizationId: string; amount: number; status: string };
 
 // requestKey is stable for one approval + one product, so a retried request can't hold twice.
+// A repeated key gets PayPal's first answer back, even if that hold was released since, so the status
+// is read from the hold itself.
 export async function placeHold(vaultId: string, itemName: string, total: number, requestKey: string, extra: { proofId?: string; note?: string } = {}): Promise<Hold> {
   const order: Json = await paypal("POST", "/v2/checkout/orders", vaultedHoldOrderBody(vaultId, itemName, total, extra), {
     requestId: stepRequestId(requestKey, "hold"),
   });
   const auth = authorizationFrom(order);
   if (!auth?.id) throw new Error(`PayPal didn't place the hold (order status ${order.status}).`);
-  return { orderId: order.id, authorizationId: auth.id, amount: Number(auth.amount.value), status: auth.status };
+  const now: Json = await paypal("GET", `/v2/payments/authorizations/${auth.id}`);
+  return { orderId: order.id, authorizationId: auth.id, amount: Number(auth.amount.value), status: String(now.status) };
 }
 
 // Take the money. Refuses anything above what PayPal holds or the shopper's limit, and a hold

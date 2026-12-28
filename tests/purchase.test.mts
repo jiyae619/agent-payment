@@ -79,3 +79,84 @@ test("a cart is refused before any hold when together it's over the limit, an op
   const twice = await purchaseCart(choice(cheap, sockOption("checked")), [{ line: 0, productId: "p" }, { line: 0, productId: "p" }]);
   assert.equal(twice.status, 400);
 });
+
+// A stand-in for PayPal that, like the real one, answers a repeated request id with its first answer.
+function fakePayPal() {
+  const answers = new Map<string, string>();
+  const holds = new Map<string, { id: string; status: string; amount: { value: string } }>();
+  const json = (body: unknown) => new Response(typeof body === "string" ? body : JSON.stringify(body));
+  const fetch = async (input: unknown, init: RequestInit = {}) => {
+    const path = new URL(String(input)).pathname;
+    if (path === "/v1/oauth2/token") return json({ access_token: "t", expires_in: 3600 });
+    const requestId = (init.headers as Record<string, string>)["PayPal-Request-Id"];
+    if (requestId && answers.has(requestId)) return json(answers.get(requestId)!);
+    const [, kind, id, action] = path.match(/^\/v2\/(?:checkout|payments)\/(\w+)(?:\/([\w-]+))?(?:\/(\w+))?$/)!;
+    let body: unknown;
+    if (kind === "orders" && !id) {
+      const hold = { id: `auth-${holds.size + 1}`, status: "CREATED", amount: JSON.parse(String(init.body)).purchase_units[0].amount };
+      holds.set(hold.id, hold);
+      body = { id: `order-${holds.size}`, status: "COMPLETED", purchase_units: [{ payments: { authorizations: [hold] } }] };
+    } else if (kind === "orders") {
+      body = { id, status: "COMPLETED", purchase_units: [{ payments: { authorizations: [holds.get(id.replace("order", "auth"))] } }] };
+    } else {
+      const hold = holds.get(id)!;
+      if (action === "void") hold.status = "VOIDED";
+      if (action === "capture") hold.status = "CAPTURED";
+      body = action === "capture" ? { id: `capture-${id}`, status: "COMPLETED" } : hold;
+    }
+    const text = JSON.stringify(body);
+    if (requestId) answers.set(requestId, text);
+    return json(text);
+  };
+  return { fetch: fetch as typeof globalThis.fetch, holds };
+}
+
+async function buyer(t: { mock: { method: typeof import("node:test").mock.method } }, c: Candidate) {
+  process.env.APPROVAL_SECRET ??= "test-secret-that-is-at-least-32-characters-long";
+  process.env.PAYPAL_CLIENT_ID ??= "test";
+  process.env.PAYPAL_CLIENT_SECRET ??= "test";
+  const { sealApproval } = await import("../lib/approval.ts");
+  const { purchase } = await import("../lib/purchase.ts");
+  const paypal = fakePayPal();
+  t.mock.method(globalThis, "fetch", paypal.fetch);
+  const choice = {
+    approval: sealApproval({ mandate, approved_at: "2026-11-07T17:00:00Z" }), search_source: "live", funnel: [], shortlist: [],
+    candidates: [c], recommended: { id: "p", reason: "", by: "code" as const },
+  };
+  type Bought = { outcome?: string; error?: string; proof_id?: string; paypal: { authorizationId: string } };
+  return { holds: paypal.holds, buy: async () => (await purchase(choice, "p")).body as Bought };
+}
+
+test("an item the shopper declined can be chosen again: PayPal places a new hold that can be charged", async (t) => {
+  const { captureHold, releaseHold } = await import("../lib/hold.ts");
+  const { holds, buy } = await buyer(t, { ...option("checked"), final_sale: true }); // final sale: it asks first
+
+  const first = await buy();
+  assert.equal(first.outcome, "ask", first.error);
+  // A repeated request before the answer is the same purchase, so it reuses the hold.
+  assert.equal((await buy()).paypal.authorizationId, first.paypal.authorizationId);
+  assert.equal(holds.size, 1);
+
+  // Don't buy, choose it again, twice over: each time there's one new live hold with its own proof id.
+  const ids = [first.proof_id];
+  let last = first;
+  for (let held = 2; held <= 3; held++) {
+    await releaseHold(last.paypal.authorizationId);
+    last = await buy();
+    assert.equal(last.outcome, "ask", last.error);
+    assert.equal(holds.get(last.paypal.authorizationId)?.status, "CREATED");
+    assert.equal((await buy()).paypal.authorizationId, last.paypal.authorizationId);
+    assert.equal(holds.size, held);
+    ids.push(last.proof_id);
+  }
+  assert.equal(new Set(ids).size, 3);
+  await captureHold(last.paypal.authorizationId, 92.81, 120);
+  assert.equal(holds.get(last.paypal.authorizationId)?.status, "CAPTURED");
+});
+
+test("a repeated request for an item that was already charged never places a second hold", async (t) => {
+  const { holds, buy } = await buyer(t, option("checked"));
+  assert.equal((await buy()).outcome, "bought");
+  assert.match((await buy()).error ?? "", /CAPTURED/);
+  assert.equal(holds.size, 1);
+});

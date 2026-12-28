@@ -157,9 +157,10 @@ async function buyOne(a: {
     shortlist,
   };
 
-  const key = createHash("sha256").update(`${a.approval}|${c.product.id}`).digest("hex").slice(0, 32);
+  const keyFor = (after: string) => createHash("sha256").update(`${a.approval}|${c.product.id}${after}`).digest("hex").slice(0, 32);
+  let key = keyFor("");
   // The proof record's id, also put on the PayPal order (custom_id) so the two can be matched.
-  const proofId = `sa_${key}`;
+  let proofId = `sa_${key}`;
   const unconfirmed = c.checks.filter((x) => x.verdict !== "checked").map((x) => x.attr);
   const note = [c.returns.label, unconfirmed.length ? `Not confirmed: ${unconfirmed.join(", ")}` : ""].filter(Boolean).join(" · ");
   const events: ProofEvent[] = [
@@ -176,7 +177,15 @@ async function buyOne(a: {
     });
 
   try {
-    const hold = await placeHold(vaultId, c.product.title, proposal.total, key, { proofId, note });
+    let hold = await placeHold(vaultId, c.product.title, proposal.total, key, { proofId, note });
+    // Released earlier (the shopper said don't buy, then chose it again): that hold is gone, so place a
+    // new one. Its key comes from the released hold, so a retry of this try still can't hold twice.
+    // Only VOIDED: a hold that was already charged must never lead to a second one.
+    while (hold.status === "VOIDED") {
+      key = keyFor(`|after ${hold.authorizationId}`);
+      proofId = `sa_${key}`;
+      hold = await placeHold(vaultId, c.product.title, proposal.total, key, { proofId, note });
+    }
     log(`PayPal held $${hold.amount.toFixed(2)} for "${c.product.title}".`);
     const decision = decide(m, proposal, { now: new Date(), held: hold.amount, cart_total: cartTotal });
     const paypal = { orderId: hold.orderId, authorizationId: hold.authorizationId, held: hold.amount };
