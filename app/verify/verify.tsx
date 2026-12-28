@@ -6,6 +6,7 @@
 
 import { useEffect, useState } from "react";
 import { OUTCOME_TEXT, type Proof } from "@/lib/proof.ts";
+import { untilText } from "@/lib/readback.ts";
 
 type Hook = { id: string; type: string; at: string; status: string | null; amount: number | null };
 type Result = { intact: boolean; paypal: { order_status: string; custom_id: string | null; matches: boolean } | null; webhooks?: Hook[] };
@@ -34,7 +35,12 @@ export default function Verify() {
     setProof(null);
     setBusy(true);
     try {
-      const saved = JSON.parse(text);
+      let saved = null;
+      try {
+        saved = JSON.parse(text);
+      } catch {
+        // not JSON: same message as any other wrong file
+      }
       if (!saved?.proof || typeof saved.seal !== "string") throw new Error("This isn't a saved proof file.");
       const res = await fetch("/api/proof/verify", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ proof: saved.proof, seal: saved.seal }) });
       const data = await res.json();
@@ -108,9 +114,10 @@ export default function Verify() {
 
               <div>
                 <span className="step">Rules the shopper approved</span>
+                {/* The saved end time was written in the server's time zone; show it in the reader's, like the times above. */}
                 <ul className="list">
                   {proof.read_back.map((r, i) => (
-                    <li key={i} className="li"><span className="what">{r.it_will} <span className="note inline">· {r.how_sure}</span></span></li>
+                    <li key={i} className="li"><span className="what">{r.it_will.startsWith("Ends ") ? `Ends ${untilText(proof.instructions.exp.at)}` : r.it_will} <span className="note inline">· {r.how_sure}</span></span></li>
                   ))}
                 </ul>
               </div>

@@ -157,7 +157,9 @@ async function buyOne(a: {
     shortlist,
   };
 
-  const keyFor = (after: string) => createHash("sha256").update(`${a.approval}|${c.product.id}${after}`).digest("hex").slice(0, 32);
+  // A cart can hold the same product for two of its items, so each item's key names its line.
+  const at = line === undefined ? "" : `|line ${line}`;
+  const keyFor = (after: string) => createHash("sha256").update(`${a.approval}|${c.product.id}${at}${after}`).digest("hex").slice(0, 32);
   let key = keyFor("");
   // The proof record's id, also put on the PayPal order (custom_id) so the two can be matched.
   let proofId = `sa_${key}`;

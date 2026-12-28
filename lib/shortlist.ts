@@ -53,6 +53,15 @@ export function searchQuery(m: Mandate, line?: number): string {
   return [item, ...extras].filter(Boolean).join(" ");
 }
 
+// The shopper's words the AI picks by. With `line`, only what they said about that one item of a cart,
+// so the reason given for a mug never mentions the socks.
+export function wordsFor(m: Mandate, line?: number): string {
+  const item = line === undefined ? undefined : m.checkout.line_items[line];
+  if (!item) return m.source_text;
+  const said = [item.source_phrase ?? item.description, ...prefsFor(m, line).map((p) => p.source_phrase ?? `${p.attr}: ${p.value}`)];
+  return [...new Set(said)].join(", ");
+}
+
 const known = (p: CatalogProduct) => findPolicy(p.store, "returns") !== null;
 
 // With `line`, the shortlist for that one item of a cart: its own quantity and must-haves.

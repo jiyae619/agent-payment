@@ -7,7 +7,7 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import type { Mandate } from "@/lib/mandate.ts";
 import { describe, readbackRows, type Label } from "@/lib/readback.ts";
-import { guesses, guessKey, LEVELS, setGuess, type Guess, type Level } from "@/lib/guesses.ts";
+import { guesses, guessKey, LEVELS, priceIn, setGuess, type Guess, type Level } from "@/lib/guesses.ts";
 import { clearHistory, loadHistory } from "@/lib/history.ts";
 import { suggest, type Suggestion } from "@/lib/suggest.ts";
 import { applyFix, findWarnings, type Fix, type Warning } from "@/lib/warnings.ts";
@@ -162,7 +162,7 @@ export default function Assistant() {
           const on = runId === r.id;
           return (
             <button key={r.id} type="button" className="dcard" data-t={TONE[r.id]} aria-pressed={on} title={r.watch} onClick={() => pickRun(r.id)}
-              style={{ transform: `translate(${k * 150}px, ${k * k * 9 - (on ? 22 : 0)}px) rotate(${k * 6}deg)`, zIndex: on ? 5 : i }}>
+              style={{ transform: `translate(${k * 188}px, ${k * k * 5 - (on ? 22 : 0)}px) rotate(${k * 3}deg)`, zIndex: on ? 5 : i }}>
               <b>{r.name}</b>
               <span className="ic" aria-hidden dangerouslySetInnerHTML={{ __html: ICON[r.id] }} />
               <span className="foot">{r.foot}</span>
@@ -232,7 +232,12 @@ export default function Assistant() {
           onEdit={edit}
           onFix={(w) => w.fix && setMandate(applyFix(mandate, w.fix.action))}
           onApply={(fix) => setMandate(applyFix(mandate, fix))}
-          onGuess={(g, value) => setMandate(setGuess(mandate, g, value))}
+          onGuess={(g, value) => {
+            const next = setGuess(mandate, g, value);
+            setMandate(next);
+            // They just typed this limit, so "You said $80, but this allows $70" would question their own answer.
+            if (g.list === "price") setDismissed((d) => [...d, ...findWarnings(next).filter((w) => w.id === "amount_mismatch").map((w) => w.id + w.message)]);
+          }}
           onKeep={(w) => setDismissed((d) => [...d, w.id + w.message])}
           onApproved={(token, approved, who) => {
             setPayer(who);
@@ -311,10 +316,11 @@ function Readback(props: {
   const [confirmed, setConfirmed] = useState<string[]>([]);
   const [open, setOpen] = useState<string | null>(null);
   const unconfirmed = props.level === "check" ? found.filter((g) => !confirmed.includes(guessKey(g))).length : 0;
-  const guessed = new Set(found.map((g) => (g.list === "must_haves" ? "Must be " : "Store must offer ") + describe(g.attr, g.value)));
-  const tag = (r: (typeof list)[number]) => (r.label === "never" ? "always" : guessed.has(r.willDo) ? "my guess" : r.said ? "your words" : "safe default");
+  const guessed = new Set(found.filter((g) => g.list !== "price").map((g) => (g.list === "must_haves" ? "Must be " : "Store must offer ") + describe(g.attr, g.value)));
+  const priceGuessed = found.some((g) => g.list === "price");
+  const tag = (r: (typeof list)[number]) => (r.label === "never" ? "always" : guessed.has(r.willDo) || (r.label === "locked" && priceGuessed) ? "my guess" : r.said ? "your words" : "safe default");
   const keep = (g: Guess, value: string) => {
-    if (value.trim() && value.trim() !== g.value) props.onGuess(g, value);
+    if (value.trim() && !sameGuess(g, value)) props.onGuess(g, value);
     else setConfirmed((c) => [...c, guessKey(g)]);
     setOpen(null);
   };
@@ -424,6 +430,10 @@ function Readback(props: {
   );
 }
 
+const guessText = (g: Guess) => (g.list === "price" ? `under $${g.value}` : describe(g.attr, g.value));
+// "$80" typed for a limit of 80 keeps the guess.
+const sameGuess = (g: Guess, value: string) => (g.list === "price" ? priceIn(value) === Number(g.value) : value.trim() === g.value);
+
 // The one-line "I'll buy" summary. Fixed template from the rules; guesses appear as chips the
 // shopper can open to keep or change (plain text under Auto-shop, which uses its best guess).
 function Summary(props: { mandate: Mandate; found: Guess[]; level: Level; confirmed: string[]; open: string | null; onOpen: (k: string | null) => void; onKeep: (g: Guess, value: string) => void }) {
@@ -438,6 +448,7 @@ function Summary(props: { mandate: Mandate; found: Guess[]; level: Level; confir
     m.ext[list].forEach((p, i) => parts.push(guessAt(list, i) ?? (list === "conditions_of_sale" ? `with ${describe(p.attr, p.value)}` : `${describe(p.attr, p.value)}${"item" in p && p.item ? ` for the ${p.item}` : ""}`)));
   }
   const max = m.payment.amount_range.max;
+  if (max !== null) parts.push(guessAt("price", 0) ?? `under $${max}`);
   const stores = m.checkout.allowed_merchants.map((s) => s.domain);
   const editing = found.find((g) => guessKey(g) === props.open);
   return (
@@ -448,15 +459,14 @@ function Summary(props: { mandate: Mandate; found: Guess[]; level: Level; confir
           <span key={i}>
             {", "}
             {typeof p === "string" ? p : props.level === "auto" ? (
-              <span className="guess-chip auto">{describe(p.attr, p.value)}</span>
+              <span className="guess-chip auto">{guessText(p)}</span>
             ) : (
               <button type="button" className={props.confirmed.includes(guessKey(p)) ? "guess-chip ok" : "guess-chip"} aria-expanded={props.open === guessKey(p)} onClick={() => props.onOpen(props.open === guessKey(p) ? null : guessKey(p))}>
-                {describe(p.attr, p.value)} <span aria-hidden>▾</span>
+                {guessText(p)} <span aria-hidden>▾</span>
               </button>
             )}
           </span>
         ))}
-        {max !== null && `, under $${max}`}
         {stores.length > 0 && `, only from ${stores.join(" or ")}`}.
       </p>
       {editing && <GuessEditor key={guessKey(editing)} guess={editing} onKeep={props.onKeep} onCancel={() => props.onOpen(null)} />}
@@ -466,14 +476,15 @@ function Summary(props: { mandate: Mandate; found: Guess[]; level: Level; confir
 
 function GuessEditor({ guess, onKeep, onCancel }: { guess: Guess; onKeep: (g: Guess, value: string) => void; onCancel: () => void }) {
   const [value, setValue] = useState(guess.value);
-  const same = value.trim() === guess.value;
+  const same = sameGuess(guess, value);
+  const price = guess.list === "price";
   return (
     <div className="guess-edit">
-      <p className="sub">You said &ldquo;{guess.phrase ?? guess.attr}&rdquo;. It read that as <b>{describe(guess.attr, guess.value)}</b>.</p>
+      <p className="sub">You said &ldquo;{guess.phrase ?? guess.attr}&rdquo;. It read that as <b>{guessText(guess)}</b>.</p>
       <label className="sr-only" htmlFor="guess-value">{guess.attr}</label>
       <input id="guess-value" className="guess-input" value={value} onChange={(e) => setValue(e.target.value)} />
       <div className="btns">
-        <button type="button" className="btn primary" onClick={() => onKeep(guess, value)} disabled={!value.trim()}>{same ? "Keep this guess" : "Use my words"}</button>
+        <button type="button" className="btn primary" onClick={() => onKeep(guess, value)} disabled={price ? priceIn(value) === null : !value.trim()}>{same ? "Keep this guess" : price ? "Use this limit" : "Use my words"}</button>
         <button type="button" className="btn secondary" onClick={onCancel}>Close</button>
       </div>
     </div>

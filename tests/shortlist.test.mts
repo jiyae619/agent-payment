@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { GIFT_CARD, type CatalogProduct } from "../lib/catalog.ts";
 import type { Mandate } from "../lib/mandate.ts";
-import { isNamedItem, mentions, searchQuery, shortlist, whyDropped } from "../lib/shortlist.ts";
+import { isNamedItem, mentions, searchQuery, shortlist, whyDropped, wordsFor } from "../lib/shortlist.ts";
 
 function mandate(over: (m: Mandate) => void = () => {}): Mandate {
   const m: Mandate = {
@@ -137,4 +137,17 @@ test("each product counts at its own line item's quantity, never the first line'
   assert.equal(whyDropped(m, shoes), "Ranked lower");
   // $70 socks are 2 × $70 = $140, over the limit.
   assert.equal(whyDropped(m, shoe({ id: "socks", title: "Wool Socks", price: 70 })), "Over $120 for 2");
+});
+
+test("the AI picks one cart item by what was said about that item, so its reason never mentions another", () => {
+  const m = mandate((x) => {
+    x.source_text = "a blue mug and 2 pairs of wool socks, under $60";
+    x.checkout.line_items = [{ description: "mug", quantity: 1, source_phrase: "a blue mug" }, { description: "socks", quantity: 2, source_phrase: "2 pairs of wool socks" }];
+    x.ext.must_haves = [{ attr: "color", value: "blue", source_phrase: "blue", item: "mug" }, { attr: "material", value: "wool", source_phrase: "wool", item: "socks" }];
+  });
+  assert.match(wordsFor(m, 0), /mug/);
+  assert.doesNotMatch(wordsFor(m, 0), /sock|wool/);
+  assert.match(wordsFor(m, 1), /wool/);
+  assert.doesNotMatch(wordsFor(m, 1), /mug|blue/);
+  assert.equal(wordsFor(m), m.source_text, "a single item keeps the shopper's full words");
 });

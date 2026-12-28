@@ -160,3 +160,18 @@ test("a repeated request for an item that was already charged never places a sec
   assert.match((await buy()).error ?? "", /CAPTURED/);
   assert.equal(holds.size, 1);
 });
+
+test("the same product chosen for two cart items gets two holds, one per item", async (t) => {
+  const mug = { ...option("checked"), product: { ...product, price: 40 } as CatalogProduct };
+  const { holds } = await buyer(t, mug);
+  const { sealApproval } = await import("../lib/approval.ts");
+  const { purchaseCart } = await import("../lib/purchase.ts");
+  const m: Mandate = { ...mandate, checkout: { ...mandate.checkout, line_items: [{ description: "running shoes", quantity: 1, source_phrase: null }, { description: "trail running shoes", quantity: 1, source_phrase: null }] } };
+  const group = (line: number) => ({ line, funnel: [], shortlist: [], candidates: [mug], recommended: null });
+  const cart = await purchaseCart({
+    approval: sealApproval({ mandate: m, approved_at: "2026-11-07T17:00:00Z" }), search_source: "cart", funnel: [], shortlist: [], candidates: [],
+    recommended: { id: "", reason: "", by: "code" as const }, groups: [group(0), group(1)],
+  }, [{ line: 0, productId: "p" }, { line: 1, productId: "p" }]);
+  assert.equal(cart.status, 200, JSON.stringify(cart.body));
+  assert.equal(holds.size, 2);
+});

@@ -8,7 +8,7 @@ import { pick } from "@/lib/pick.ts";
 import { rankChecked } from "@/lib/pick-core.ts";
 import { canChooseAnyway, optionView, wontPass, type Candidate, type CartGroup, type Choice } from "@/lib/purchase.ts";
 import { searchProducts } from "@/lib/search.ts";
-import { searchQuery, shortlist, whyDropped } from "@/lib/shortlist.ts";
+import { searchQuery, shortlist, whyDropped, wordsFor } from "@/lib/shortlist.ts";
 
 // POST { approval } → a stream of lines (NDJSON), so the shopper watches the assistant work:
 //   { type: "step", step, text, count? }   one per stage, as it happens
@@ -39,7 +39,7 @@ export async function POST(request: Request) {
   const max = m.payment.amount_range.max;
   const vaultId = m.payment.vault_id;
   if (max === null || !vaultId) return Response.json({ error: "This approval has no spending limit or PayPal account." }, { status: 400 });
-  const limited = await allowRun(visitorKey(request));
+  const limited = await allowRun(`shop ${visitorKey(request)}`);
   if (limited) return Response.json({ error: limited }, { status: 429 });
   await forgetOldRuns();
 
@@ -100,7 +100,7 @@ export async function POST(request: Request) {
         try {
           // Recommend only among options that can pass, when there are any.
           const passing = checked.filter((x) => tier(x) === 0).length ? checked.filter((x) => tier(x) === 0) : checked.filter((x) => tier(x) < 2);
-          chosen = await pick(m.source_text, passing.length ? passing : checked, (p) => qty(p, line));
+          chosen = await pick(wordsFor(m, line), passing.length ? passing : checked, (p) => qty(p, line));
         } catch {
           // The pick is a convenience: if the AI is unavailable, the code's top-ranked option is used.
           chosen = { product: checked[0].product, reason: "It ranked first on what you asked for.", by: "code" as const };

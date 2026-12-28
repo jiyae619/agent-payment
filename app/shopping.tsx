@@ -274,7 +274,7 @@ export default function Shopping({ approval, request, item, onEdit, onStage, onS
     setBusy(a);
     const res = await fetch("/api/shop/answer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pending: it.pending, answer: a }) });
     const r = await res.json().catch(() => ({ error: "Something went wrong. Nothing changed." }));
-    const next = { ...it, ...r, paypal: { ...it.paypal, ...r.paypal }, pending: r.error ? it.pending : undefined, outcome: r.outcome ?? it.outcome };
+    const next = { ...it, ...r, error: r.error, paypal: { ...it.paypal, ...r.paypal }, pending: r.error ? it.pending : undefined, outcome: r.outcome ?? it.outcome };
     setResult({ ...result, items: result.items!.map((x) => (x.line === line ? next : x)) });
     setBusy(null);
   }
@@ -292,9 +292,12 @@ export default function Shopping({ approval, request, item, onEdit, onStage, onS
     if (!onSnapshot) return;
     const groupOptions = (r: ShopResult | null) => r?.groups?.flatMap((g) => g.options);
     const list = result?.options ?? groupOptions(result) ?? options?.options ?? groupOptions(options) ?? [];
-    // A cart's PayPal and store panels follow its first item that reached PayPal.
-    const shown = result?.outcome === "cart" ? (result.items ?? []).find((x) => x.paypal) ?? result : result;
-    const proof = result?.proof as { id?: string } | undefined;
+    // A cart's PayPal and store panels list every item that reached PayPal; the proof shown is the first's.
+    const reached = result?.outcome === "cart" ? (result.items ?? []).filter((x) => x.paypal) : [];
+    const shown = reached[0] ?? result;
+    const pickOf = (r: ShopResult | null) => (r?.pick ? { title: r.pick.product.title, store: r.pick.product.store, total: r.pick.total ?? r.pick.product.price, image: r.pick.product.image, url: r.pick.product.url } : undefined);
+    const paypalOf = (r: ShopResult | null) => (r?.paypal ? { ...r.paypal, readBack: r.paypal.readBack ?? null } : undefined);
+    const proofIdOf = (r: ShopResult | null) => (r?.proof as { id?: string } | undefined)?.id ?? (r as { proof_id?: string } | null)?.proof_id;
     onSnapshot({
       running,
       found: shelf.items.length,
@@ -305,12 +308,13 @@ export default function Shopping({ approval, request, item, onEdit, onStage, onS
         quotes: o.checks.filter((c) => c.verdict === "checked" && c.quote).map((c) => c.quote!),
       })),
       outcome: shown?.outcome === "cart" ? undefined : shown?.outcome,
-      pick: shown?.pick ? { title: shown.pick.product.title, store: shown.pick.product.store, total: shown.pick.total ?? shown.pick.product.price, image: shown.pick.product.image, url: shown.pick.product.url } : undefined,
-      paypal: shown?.paypal ? { ...shown.paypal, readBack: shown.paypal.readBack ?? null } : undefined,
+      pick: pickOf(shown),
+      paypal: paypalOf(shown),
+      items: reached.length > 1 ? reached.map((x) => ({ outcome: x.outcome, pick: pickOf(x), paypal: paypalOf(x), proofId: proofIdOf(x) })) : undefined,
       decision: shown?.decision ? { action: shown.decision.action, messages: shown.decision.action === "void" ? shown.decision.reasons.map((x) => x.message) : shown.decision.action === "ask" ? shown.decision.checkins.map((x) => x.message) : [] } : undefined,
       proof: shown?.proof,
       proofSeal: shown?.proof_seal,
-      proofId: (shown?.proof as { id?: string } | undefined)?.id ?? proof?.id ?? (shown as { proof_id?: string } | null)?.proof_id,
+      proofId: proofIdOf(shown),
     });
   }, [onSnapshot, running, shelf, result, options]);
 
@@ -319,7 +323,7 @@ export default function Shopping({ approval, request, item, onEdit, onStage, onS
     setBusy(a);
     const res = await fetch("/api/shop/answer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pending: result.pending, answer: a }) });
     const r = await res.json().catch(() => ({ error: "Something went wrong. Nothing changed." }));
-    setResult({ ...result, ...r, paypal: { ...result.paypal, ...r.paypal }, pending: r.error ? result.pending : undefined, outcome: r.outcome ?? result.outcome });
+    setResult({ ...result, ...r, error: r.error, paypal: { ...result.paypal, ...r.paypal }, pending: r.error ? result.pending : undefined, outcome: r.outcome ?? result.outcome });
     setBusy(null);
   }
 

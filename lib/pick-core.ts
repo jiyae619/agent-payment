@@ -34,7 +34,7 @@ export function optionsForAI(candidates: Candidate[]): { options: Candidate[]; c
   const proven = candidates.filter(allChecked);
   const options = proven.length ? proven : candidates.slice(0, 1);
   if (options.length !== 1) return { options, codePick: null };
-  const reason = proven.length ? "It's the only option that matched everything you asked for." : "It was the closest match, but not everything could be checked.";
+  const reason = proven.length ? "It matched everything you asked for." : "It was the closest match, but not everything could be checked.";
   return { options, codePick: { product: options[0].product, reason, by: "code" } };
 }
 

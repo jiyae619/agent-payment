@@ -76,16 +76,17 @@ const NODES: Node[] = [
     guard: "Feedback can suggest; it never changes a limit by itself.", file: "lib/suggest.ts" },
 ];
 
-type Edge = { from: NodeId; to: NodeId; label?: string; dashed?: boolean; only?: ScenarioId };
+// via: go around the boxes in between, instead of straight there.
+type Edge = { from: NodeId; to: NodeId; label?: string; dashed?: boolean; only?: ScenarioId; via?: "left" | "right" | "down" };
 const EDGES: Edge[] = [
   { from: "words", to: "drafter" }, { from: "drafter", to: "readback" }, { from: "readback", to: "approve" },
   { from: "approve", to: "seal" }, { from: "seal", to: "search" }, { from: "search", to: "shortlist" },
   { from: "shortlist", to: "check" }, { from: "check", to: "verify" }, { from: "verify", to: "pick" },
   { from: "pick", to: "choose" }, { from: "choose", to: "hold" }, { from: "hold", to: "enforce" },
-  { from: "enforce", to: "ask", label: "ask" }, { from: "enforce", to: "release", label: "release" }, { from: "enforce", to: "capture", label: "charge" },
+  { from: "enforce", to: "ask", label: "ask" }, { from: "enforce", to: "release", label: "release" }, { from: "enforce", to: "capture", label: "charge", via: "down" },
   { from: "ask", to: "capture", label: "Pay" }, { from: "ask", to: "release", label: "Don't" },
-  { from: "capture", to: "proof" }, { from: "release", to: "proof" }, { from: "proof", to: "feedback" },
-  { from: "feedback", to: "readback", dashed: true, label: "next time" },
+  { from: "capture", to: "proof" }, { from: "release", to: "proof", via: "right" }, { from: "proof", to: "feedback" },
+  { from: "feedback", to: "readback", dashed: true, label: "next time", via: "left" },
   { from: "shortlist", to: "enforce", dashed: true, only: "trap" },
 ];
 
@@ -216,21 +217,30 @@ function SystemMap({ scenario, visited, current, onSelect }: { scenario: Scenari
     setPaths(EDGES.map((e) => {
       const a = r(e.from), b = r(e.to);
       let d: string, lx: number, ly: number;
-      if (b.t >= a.b - 1) {
+      if (e.via === "down") {
+        // Straight down a's own column, then across into b's side.
+        d = `M${a.cx},${a.b} V${b.cy - 8} Q${a.cx},${b.cy} ${a.cx + 8},${b.cy} H${b.l}`;
+        lx = (a.cx + b.l) / 2; ly = b.cy - 6;
+      } else if (e.via === "right") {
+        // Out to the right of the boxes, down, and back in.
+        const x = Math.max(a.r, b.r) + 7;
+        d = `M${a.r},${a.cy} Q${x},${a.cy} ${x},${a.cy + 7} V${b.cy - 7} Q${x},${b.cy} ${x - 7},${b.cy} H${b.r}`;
+        lx = x; ly = (a.cy + b.cy) / 2;
+      } else if (e.via === "left") {
+        // The feedback loop: out to the left, up beside the lane, and across an empty row.
+        const x = Math.min(a.l, b.l) - 12;
+        d = `M${a.l},${a.cy} Q${x},${a.cy} ${x},${a.cy - 8} V${b.cy + 8} Q${x},${b.cy} ${x + 8},${b.cy} H${b.l}`;
+        lx = a.cx; ly = b.cy - 6;
+      } else if (b.t >= a.b - 1) {
         // Downward: bottom of a → top of b.
         const y1 = a.b, y2 = b.t, my = (y1 + y2) / 2;
         d = `M${a.cx},${y1} C${a.cx},${my} ${b.cx},${my} ${b.cx},${y2}`;
         lx = (a.cx + b.cx) / 2; ly = my;
-      } else if (Math.abs(a.cy - b.cy) < 4) {
+      } else {
         // Same row: side to side.
         const [x1, x2] = a.cx < b.cx ? [a.r, b.l] : [a.l, b.r];
         d = `M${x1},${a.cy} L${x2},${b.cy}`;
         lx = (x1 + x2) / 2; ly = a.cy - 8;
-      } else {
-        // Upward (the feedback loop): out to the left, up, and back in.
-        const x = Math.min(a.l, b.l) - 14;
-        d = `M${a.l},${a.cy} C${x},${a.cy} ${x},${b.cy} ${b.l},${b.cy}`;
-        lx = x + 4; ly = (a.cy + b.cy) / 2;
       }
       return { key: `${e.from}-${e.to}`, d, e, lx, ly };
     }));

@@ -41,7 +41,8 @@ async function count(key: string, windowMs: number, now: number): Promise<number
   return row.n;
 }
 
-// Counts one AI run. Returns the message to show when the run isn't allowed, or null.
+// Counts one AI run. Drafting and shopping pass their own key for the same visitor, so one full
+// request uses one of each instead of two of one limit; both count toward the day. Returns the message to show when the run isn't allowed, or null.
 export async function allowRun(key: string, now = Date.now()): Promise<string | null> {
   // Local recording mode (lib/recording.ts) replays saved answers, so retakes spend nothing.
   if (recordingOn()) return null;

@@ -25,3 +25,15 @@ test("the visitor is the first address a proxy forwards", () => {
   assert.equal(visitorKey(r), "203.0.113.5");
   assert.equal(visitorKey(new Request("http://x")), "local");
 });
+
+test("reading a request and shopping for it are counted apart, so one full run costs a visitor one of each", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const key = async (route: string) => (await readFile(new URL(`../app/api/${route}/route.ts`, import.meta.url), "utf8")).match(/allowRun\(`(\w+) /)?.[1];
+  assert.equal(await key("draft"), "draft");
+  assert.equal(await key("shop"), "shop");
+  for (let i = 0; i < PER_VISITOR_PER_HOUR; i++) {
+    assert.equal(await allowRun("draft a", 1000), null);
+    assert.equal(await allowRun("shop a", 1000), null);
+  }
+  assert.match((await allowRun("draft a", 1000)) ?? "", /wait a bit/);
+});
