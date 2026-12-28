@@ -574,7 +574,7 @@ function Picked({ result, busy, onAnswer, onEdit, onBack, tag = "", heading }: {
           ))}
           <p className="sub">
             PayPal is holding {money(result.paypal?.held ?? amount)}. Not charged.
-            {result.answer_minutes ? ` Answer within ${result.answer_minutes} minutes, or PayPal releases the hold.` : ""}
+            {result.answer_minutes ? ` Answer within ${result.answer_minutes} minutes, or this expires and nothing is charged.` : ""}
           </p>
           <div className="btns">
             <button type="button" className="btn primary" disabled={busy !== null} onClick={() => onAnswer("pay")}>{busy === "pay" ? "Paying…" : `Pay ${money(result.paypal?.held ?? amount)}`}</button>

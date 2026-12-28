@@ -66,8 +66,9 @@ export async function refundCapture(captureId: string) {
 }
 
 // Release holds whose "asks you first" question went unanswered (lib/pending.ts). Called at the start
-// of each shopping request, and on Netlify also on a schedule (netlify/functions/release-holds.mts),
-// so stale holds don't sit on anyone's money. It never stops the request that called it.
+// of each shopping request, so on a quiet day a stale hold waits for the next shopper, with PayPal's
+// own expiry as the backstop. No scheduled job: each run would wake the database, which costs
+// credits, and the held money here is sandbox money. It never stops the request that called it.
 export async function releaseExpiredHolds() {
   let due: string[];
   try {

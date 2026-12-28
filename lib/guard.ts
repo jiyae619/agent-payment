@@ -70,9 +70,15 @@ export async function allowRun(key: string, now = Date.now()): Promise<string | 
   return null;
 }
 
-// Visitor counters are useless once their hour has passed; the scheduled sweep clears them.
+// Visitor counters are useless once their hour has passed; each shopping run clears the old ones.
+// It never stops the run that called it.
 export async function forgetOldRuns(now = Date.now()) {
-  if (sql) await sql`DELETE FROM run_counts WHERE started_at <= ${new Date(now - DAY).toISOString()}`;
+  if (!sql) return;
+  try {
+    await sql`DELETE FROM run_counts WHERE started_at <= ${new Date(now - DAY).toISOString()}`;
+  } catch (err) {
+    console.error(`[guard] couldn't clear old run counts: ${(err as Error).message}`);
+  }
 }
 
 export function resetGuard() {

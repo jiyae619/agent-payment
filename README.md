@@ -9,7 +9,7 @@ Built for the PayPal AI Hackathon. PayPal sandbox only: nothing real is ever cha
 **https://okay-pay.netlify.app** · interactive system map: [/how-it-works](https://okay-pay.netlify.app/how-it-works)
 
 - Runs on PayPal sandbox. Approve with the official PayPal button (JS SDK v6) and a sandbox PayPal login. Judges: the sandbox login is in the Devpost testing instructions. If the PayPal sign-in won't open, a small link uses a saved sandbox test account instead.
-- Refunds live in **Your purchases** (`/purchases`), the order list kept in the shopper's browser, not on the confirmation screen. An "asks you first" hold nobody answers is released after 30 minutes.
+- Refunds live in **Your purchases** (`/purchases`), the order list kept in the shopper's browser, not on the confirmation screen. An "asks you first" hold nobody answers expires after 30 minutes and is released when the next shopping request starts.
 - A spend guard limits AI runs per visitor per hour and per day (`lib/guard.ts`).
 
 ### Try these
@@ -57,7 +57,7 @@ All money-moving calls are plain REST in `lib/paypal.ts` and `lib/hold.ts`; the 
 - **Saved account (Vault v3):** the server creates the setup token (`app/api/paypal/setup-token/route.ts`, `/v3/vault/setup-tokens`), then turns the approved one into a payment token (`/v3/vault/payment-tokens`) in `app/api/approve/route.ts`. The vault id is sealed into the approval and never sent to the browser. The fallback link uses a saved sandbox test account (`PAYPAL_DEMO_VAULT_ID`), after confirming it still exists.
 - **Hold:** `POST /v2/checkout/orders` with `intent: "AUTHORIZE"` and `payment_source.paypal.vault_id`, so no shopper login is needed per purchase (`vaultedHoldOrderBody` in `lib/paypal.ts`, `placeHold` in `lib/hold.ts`).
 - **Capture:** `captureHold` first reads the authorization, refuses unless its status is `CREATED`, and refuses any amount above `min(held, shopper's limit)`. PayPal itself allows capturing up to 115% of a hold; this code does not. Captures send `final_capture: true`.
-- **Void:** `releaseHold` voids the authorization, then reads it back. An "asks you first" hold nobody answers is voided after 30 minutes, and a late "Pay" can't charge it (`lib/pending.ts`).
+- **Void:** `releaseHold` voids the authorization, then reads it back. An "asks you first" hold nobody answers expires after 30 minutes and is voided when the next shopping request starts, and a late "Pay" can't charge it (`lib/pending.ts`).
 - **Refund:** `refundCapture` (`POST /v2/payments/captures/{id}/refund`) refuses unless the capture is `COMPLETED`; the refund is added to the proof record (`app/api/refund/route.ts`).
 - **Idempotency:** every money-moving POST sends `PayPal-Request-Id` from `stepRequestId(resource, step)`: stable per step on one resource, so a retried charge or release replays PayPal's first answer instead of acting twice. The hold's key is stable per approval + product.
 - **Proof ID on the order:** every hold sets `purchase_units[0].custom_id` to the proof record's id and puts the returns label plus anything not confirmed in the item description. [`/verify`](https://okay-pay.netlify.app/verify) lets a store or PayPal open a saved proof: it checks the seal, reads the PayPal order and confirms its `custom_id` matches, then shows the rules, quotes, level and timeline, never the shopper's own words (`app/api/proof/verify/route.ts`, `app/verify/`).
@@ -130,7 +130,7 @@ Caveats, as recorded in the log: several prompt fixes were found on the same cas
 - **Idempotency:** a retried charge sends the same PayPal-Request-Id; charge and release never share one (`tests/paypal.test.mts`).
 - **The model can never set the payment account**; invented limits, added stores and an empty product list are all flagged on the readback (`tests/rules.test.mts`).
 - **Spend guard:** per-visitor hourly limit and a daily ceiling for the whole demo (`tests/guard.test.mts`).
-- **Unanswered holds expire:** an "asks you first" hold is released after 30 minutes and a late answer can't charge (`tests/pending.test.mts`).
+- **Unanswered holds expire:** an "asks you first" question expires after 30 minutes, the next shopping request releases its hold, and a late answer can't charge (`tests/pending.test.mts`).
 - **The evals themselves:** scorers fail drafts that drop any instruction, answer keys score perfectly against themselves, and pass^k can't be inflated by a lost run (`tests/drafter-check.test.mts`, `tests/product-check-score.test.mts`, `tests/pick-score.test.mts`, `tests/pass-k.test.mts`).
 
 ## Feedback loop
@@ -178,7 +178,7 @@ Non-Claude models were compared through the Astropods AI Gateway in a container;
 
 ### Deploy
 
-The public demo runs on Netlify and deploys on every push to `main`. `netlify.toml` sets the build (`npm run build`, Node 24). The secrets above are set in the Netlify project's environment variables; none are stored in the repo. Netlify Database holds the state every server copy shares (`netlify/database/migrations/`, applied on deploy), and a scheduled function releases unanswered holds every 30 minutes (`netlify/functions/release-holds.mts`). The `/day1` bench is hidden in production.
+The public demo runs on Netlify and deploys on every push to `main`. `netlify.toml` sets the build (`npm run build`, Node 24). The secrets above are set in the Netlify project's environment variables; none are stored in the repo. Netlify Database holds the state every server copy shares (`netlify/database/migrations/`, applied on deploy). Holds left unanswered for 30 minutes are released when the next shopping request starts, with no scheduled job: each run would wake the database, which uses Netlify credits. With real payments, add a scheduled release so a quiet day can't leave a customer's money held. The `/day1` bench is hidden in production.
 
 ### Keeping the demo up during judging
 
@@ -192,7 +192,7 @@ The public demo runs on Netlify and deploys on every push to `main`. `netlify.to
 - PayPal JS SDK v6 (PayPal button), Orders v2 (authorize, capture, void), Payments v2 (refund) and Vault v3 (sandbox)
 - Anthropic Claude: Sonnet 5 (drafter, checker), Haiku 5.5 (pick)
 - Channel3 product search
-- Next.js 16, Netlify (hosting, Database, scheduled functions)
+- Next.js 16, Netlify (hosting, Database)
 
 Not affiliated with or endorsed by PayPal.
 

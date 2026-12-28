@@ -3,7 +3,7 @@ import { approvedQuantity, prefsFor } from "@/lib/enforce.ts";
 import type { CatalogProduct } from "@/lib/catalog.ts";
 import { checkProduct } from "@/lib/check-product.ts";
 import { releaseExpiredHolds } from "@/lib/hold.ts";
-import { allowRun, visitorKey } from "@/lib/guard.ts";
+import { allowRun, forgetOldRuns, visitorKey } from "@/lib/guard.ts";
 import { pick } from "@/lib/pick.ts";
 import { rankChecked } from "@/lib/pick-core.ts";
 import { canChooseAnyway, optionView, wontPass, type Candidate, type CartGroup, type Choice } from "@/lib/purchase.ts";
@@ -41,6 +41,7 @@ export async function POST(request: Request) {
   if (max === null || !vaultId) return Response.json({ error: "This approval has no spending limit or PayPal account." }, { status: 400 });
   const limited = await allowRun(visitorKey(request));
   if (limited) return Response.json({ error: limited }, { status: 429 });
+  await forgetOldRuns();
 
   const encoder = new TextEncoder();
   const stream = new ReadableStream({

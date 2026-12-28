@@ -16,7 +16,7 @@ await db.applyMigrations("./netlify/database/migrations");
 const { allowRun, forgetOldRuns, PER_DAY, PER_VISITOR_PER_HOUR } = await import("../lib/guard.ts");
 const { ANSWER_MINUTES, expiredPending, settlePending, trackPending } = await import("../lib/pending.ts");
 const { eventsFor, recordEvent } = await import("../lib/webhook.ts");
-const { default: releaseHoldsJob } = await import("../netlify/functions/release-holds.mts");
+const { releaseExpiredHolds } = await import("../lib/hold.ts");
 
 const HOUR = 60 * 60 * 1000;
 const T0 = Date.parse("2026-12-22T12:00:00Z");
@@ -72,7 +72,7 @@ test("PayPal's retried delivery is stored once and attaches to its own order and
   assert.deepEqual(await eventsFor(null, null), [], "no ids must not match events with missing ids");
 });
 
-test("the scheduled job releases at PayPal; an outage is retried later, a refusal isn't", async () => {
+test("the sweep releases at PayPal; an outage is retried later, a refusal isn't", async () => {
   const realFetch = globalThis.fetch;
   const voided: string[] = [];
   globalThis.fetch = (async (input: unknown) => {
@@ -90,7 +90,7 @@ test("the scheduled job releases at PayPal; an outage is retried later, a refusa
   try {
     for (const id of ["stale", "outage", "charged"]) await trackPending(id, Date.now() - HOUR);
     await trackPending("fresh");
-    await releaseHoldsJob();
+    await releaseExpiredHolds();
   } finally {
     globalThis.fetch = realFetch;
   }
@@ -99,9 +99,9 @@ test("the scheduled job releases at PayPal; an outage is retried later, a refusa
 });
 
 // Last: it stops the database.
-test("when the database is down no paid run starts, and stale-hold cleanup doesn't break the request", async () => {
-  const { releaseExpiredHolds } = await import("../lib/hold.ts");
+test("when the database is down no paid run starts, and cleanup doesn't break the request", async () => {
   await db.stop();
   assert.match((await allowRun("a", T0)) ?? "", /can't start a run/);
   await releaseExpiredHolds();
+  await forgetOldRuns(T0);
 });
