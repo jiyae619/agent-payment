@@ -21,7 +21,7 @@ export function visitorKey(request: Request): string {
   // On Netlify the platform names the visitor's address itself; a visitor can't forge it with a header.
   const ip = (globalThis as { Netlify?: { context?: { ip?: string } | null } }).Netlify?.context?.ip;
   if (ip) return ip;
-  // Render puts the visitor's address first in x-forwarded-for.
+  // Elsewhere, a proxy in front puts the visitor's address first in x-forwarded-for.
   return request.headers.get("x-forwarded-for")?.split(",")[0].trim() || "local";
 }
 

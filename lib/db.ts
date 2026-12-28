@@ -1,6 +1,6 @@
 // The shared state every server copy must agree on: unanswered holds, run counts and webhook events.
 // On Netlify, requests land on short-lived copies that share no memory, so these live in Netlify
-// Database (tables in netlify/database/migrations/). Without NETLIFY_DB_URL (Render, `npm run dev`)
+// Database (tables in netlify/database/migrations/). Without NETLIFY_DB_URL (`npm run dev`)
 // `sql` is null and each module keeps its state in memory, which is right for one long-running server.
 
 import { getDatabase } from "@netlify/database";

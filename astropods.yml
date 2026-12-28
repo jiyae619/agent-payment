@@ -1,4 +1,4 @@
-# Astropods project for the model eval only (the public app runs on Render, not here).
+# Astropods project for the model eval only (the public app runs on Netlify, not here).
 # Run: ast project start   → see eval/README.md
 spec: blueprint/v1
 name: paypal-agent-eval

@@ -16,7 +16,7 @@ The container runs the eval once, then idles, so a restart can't re-run it and s
 The app logs one line per shopper answer (`[feedback] …`) and per released hold (`[outcome] …`). Request edits are logged only when the shopper ticks "Share this correction" (their before and after words, nothing else).
 
 ```bash
-npm run feedback -- server.log          # the dev terminal output, or Render's log export
+npm run feedback -- server.log          # the dev terminal output, or Netlify's function logs
 ```
 
 It prints and saves (to `data/eval/`, not committed) draft drafter cases from shared request edits (with `expect: null` for a person to write), return policies to add to `data/policies.json`, stores shoppers flagged, how often each "asks you first" question was refused, and other requirements the checker couldn't settle. Nothing is applied automatically: reviewed cases go into the fixtures and must pass the evals like any other.

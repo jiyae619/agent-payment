@@ -1,7 +1,7 @@
 // Registers the demo's webhook with the PayPal sandbox app and prints its id.
 // This changes your PayPal app's settings, so run it once, on purpose:
-//   DEMO_URL=https://shopping-assistant-z5u2.onrender.com npm run register-webhook
-// Then set PAYPAL_WEBHOOK_ID in Render (and .env.local to test locally).
+//   DEMO_URL=https://okay-pay.netlify.app npm run register-webhook
+// Then set PAYPAL_WEBHOOK_ID in Netlify and redeploy (and .env.local to test locally).
 import { paypal } from "../lib/paypal.ts";
 import { WEBHOOK_EVENTS } from "../lib/webhook.ts";
 

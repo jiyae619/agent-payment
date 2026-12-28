@@ -6,7 +6,7 @@
 import { paypal } from "../lib/paypal.ts";
 import { searchProducts } from "../lib/search.ts";
 
-const DEMO_URL = process.env.DEMO_URL ?? "https://shopping-assistant-z5u2.onrender.com/";
+const DEMO_URL = process.env.DEMO_URL ?? "https://okay-pay.netlify.app/";
 type Result = { name: string; ok: boolean; detail: string };
 const results: Result[] = [];
 const check = async (name: string, run: () => Promise<string>) => {
