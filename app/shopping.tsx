@@ -31,6 +31,7 @@ type ShopResult = {
   limit?: number; // the spending limit the cart must fit
   items?: (ShopResult & { line: number; item?: string })[]; // a cart's outcome, one per item
   cart_total?: number;
+  paid?: Record<number, { title: string; amount: number }>; // back at a cart's options: the items already paid for, by line
   choice?: string; // sealed options; the server only lets the shopper pick one of these
   recommended?: { id: string; reason: string; by: "ai" | "code" };
   message?: string;
@@ -87,6 +88,18 @@ function keepCardInView() {
   }
 }
 
+// A lost answer doesn't say whether PayPal charged. Trying again is safe: an item is only paid for once.
+const NO_ANSWER = "We lost the connection, so we can't tell if this went through. Try again: you won't pay twice for the same item.";
+
+async function post(url: string, body: object) {
+  try {
+    const res = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    return { ok: res.ok, r: await res.json() };
+  } catch {
+    return { ok: false, r: { error: NO_ANSWER } };
+  }
+}
+
 const money = (n: number) => `$${Number.isInteger(n) ? n : n.toFixed(2)}`;
 
 // Save as proof: the sealed record as a file the shopper keeps.
@@ -124,7 +137,7 @@ export default function Shopping({ approval, request, item, onEdit, onStage, onS
   const [shelf, setShelf] = useState<Shelf>(NO_SHELF);
   const [result, setResult] = useState<ShopResult | null>(null);
   const [running, setRunning] = useState(false);
-  const [busy, setBusy] = useState<"pay" | "dont" | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
   const [buying, setBuying] = useState<string | null>(null);
   // The options screen, kept so the shopper can go back and choose another after a release.
   const [options, setOptions] = useState<ShopResult | null>(null);
@@ -241,11 +254,10 @@ export default function Shopping({ approval, request, item, onEdit, onStage, onS
   async function buy(productId: string, anyway = false) {
     if (!result?.choice) return;
     setBuying(productId);
-    const res = await fetch("/api/shop/buy", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ choice: result.choice, productId, anyway }) });
-    const r = await res.json().catch(() => ({ error: "Something went wrong. Nothing was charged." }));
+    const { ok, r } = await post("/api/shop/buy", { choice: result.choice, productId, anyway });
     setBuying(null);
-    if (!res.ok && !r.pick) {
-      setResult({ ...result, error: r.error ?? "Something went wrong. Nothing was charged." });
+    if (!ok && !r.pick) {
+      setResult({ ...result, error: r.error ?? NO_ANSWER });
       return;
     }
     setOptions(result);
@@ -256,11 +268,10 @@ export default function Shopping({ approval, request, item, onEdit, onStage, onS
   async function buyCart(picks: { line: number; productId: string; anyway: boolean }[]) {
     if (!result?.choice) return;
     setBuying("cart");
-    const res = await fetch("/api/shop/buy", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ choice: result.choice, picks }) });
-    const r = await res.json().catch(() => ({ error: "Something went wrong. Nothing was charged." }));
+    const { ok, r } = await post("/api/shop/buy", { choice: result.choice, picks });
     setBuying(null);
-    if (!res.ok || r.outcome !== "cart") {
-      setResult({ ...result, error: r.error ?? "Something went wrong. Nothing was charged." });
+    if (!ok || r.outcome !== "cart") {
+      setResult({ ...result, error: r.error ?? NO_ANSWER });
       return;
     }
     setOptions(result);
@@ -271,12 +282,17 @@ export default function Shopping({ approval, request, item, onEdit, onStage, onS
   async function answerItem(line: number, a: "pay" | "dont") {
     const it = result?.items?.find((x) => x.line === line);
     if (!result || !it?.pending) return;
-    setBusy(a);
-    const res = await fetch("/api/shop/answer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pending: it.pending, answer: a }) });
-    const r = await res.json().catch(() => ({ error: "Something went wrong. Nothing changed." }));
+    setBusy(`${line}:${a}`);
+    const { r } = await post("/api/shop/answer", { pending: it.pending, answer: a });
     const next = { ...it, ...r, error: r.error, paypal: { ...it.paypal, ...r.paypal }, pending: r.error ? it.pending : undefined, outcome: r.outcome ?? it.outcome };
     setResult({ ...result, items: result.items!.map((x) => (x.line === line ? next : x)) });
     setBusy(null);
+  }
+
+  // What this cart has already paid for, over every try: it can't be bought again and counts toward the limit.
+  const paid: Record<number, { title: string; amount: number }> = { ...options?.paid };
+  for (const x of result?.items ?? []) {
+    if (x.outcome === "bought" && x.pick) paid[x.line] = { title: x.pick.product.title, amount: x.paypal?.amount ?? 0 };
   }
 
   // Tell the page which step this is, for the stepper at the top.
@@ -321,8 +337,7 @@ export default function Shopping({ approval, request, item, onEdit, onStage, onS
   async function answer(a: "pay" | "dont") {
     if (!result?.pending) return;
     setBusy(a);
-    const res = await fetch("/api/shop/answer", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ pending: result.pending, answer: a }) });
-    const r = await res.json().catch(() => ({ error: "Something went wrong. Nothing changed." }));
+    const { r } = await post("/api/shop/answer", { pending: result.pending, answer: a });
     setResult({ ...result, ...r, error: r.error, paypal: { ...result.paypal, ...r.paypal }, pending: r.error ? result.pending : undefined, outcome: r.outcome ?? result.outcome });
     setBusy(null);
   }
@@ -427,11 +442,11 @@ export default function Shopping({ approval, request, item, onEdit, onStage, onS
             ) : x.outcome === "bought" ? (
               <Done result={x} tag={`-${x.line}`} />
             ) : (
-              <Picked result={x} busy={busy} onAnswer={(a) => void answerItem(x.line, a)} onEdit={onEdit} tag={`-${x.line}`} heading={x.item} />
+              <Picked result={x} busy={busy?.startsWith(`${x.line}:`) ? busy.split(":")[1] : busy} onAnswer={(a) => void answerItem(x.line, a)} onEdit={onEdit} tag={`-${x.line}`} heading={x.item} />
             )}
           </div>
         ))}
-        {cartDone && options && <button type="button" className="link" onClick={() => setResult(options)}>Back to the options</button>}
+        {cartDone && options && (options.groups ?? []).some((g) => g.options.length > 0 && !paid[g.line]) && <button type="button" className="link" onClick={() => setResult({ ...options, error: undefined, paid })}>Back to the options</button>}
       </>
     );
   }
@@ -599,12 +614,16 @@ function Picked({ result, busy, onAnswer, onEdit, onBack, tag = "", heading }: {
               {result.message && <span className="note">{result.message}</span>}
             </span>
           </div>
-          {onBack && <button type="button" className="btn secondary" onClick={onBack}>Choose another option</button>}
-          <button type="button" className="link" onClick={onEdit}>Edit request</button>
         </>
       )}
 
       {result.error && <p role="alert" className="alert">{result.error}</p>}
+      {(released || (result.error && !asking)) && (
+        <>
+          {onBack && <button type="button" className="btn secondary" onClick={onBack}>Choose another option</button>}
+          <button type="button" className="link" onClick={onEdit}>Edit request</button>
+        </>
+      )}
 
       {result.funnel && (
         <details className="more">
@@ -652,7 +671,7 @@ function Done({ result, tag = "" }: { result: ShopResult; tag?: string }) {
       )}
       <ul className="list">
         <li className="li"><span className="mark ok" aria-hidden>✓</span><span className="what">{asked ? "You said yes when it asked" : "Within your limit"}</span></li>
-        {(result.checks ?? []).filter((c) => c.verdict === "checked").length > 0 && (
+        {(result.checks ?? []).length > 0 && result.checks!.every((c) => c.verdict === "checked") && (
           <li className="li"><span className="mark ok" aria-hidden>✓</span><span className="what">Every check passed</span></li>
         )}
       </ul>
@@ -812,18 +831,21 @@ function OptionCard({ o, i, isRec, rec, children }: { o: Option; i: number; isRe
 // the cart total against the limit, and buys them together. Nothing is held until "Buy these".
 function CartChoose({ result, buying, onBuy, onEdit }: { result: ShopResult; buying: boolean; onBuy: (picks: { line: number; productId: string; anyway: boolean }[]) => void; onEdit: () => void }) {
   const groups = result.groups ?? [];
+  const paid = result.paid ?? {};
+  const spent = Object.values(paid).reduce((sum, x) => sum + x.amount, 0);
+  const left = groups.filter((g) => !paid[g.line]);
   const passes = (o: Option) => !(o.wont_pass?.length);
   // Start with each item's recommendation, when it can pass.
   const [picked, setPicked] = useState<Record<number, string | null>>(() =>
     Object.fromEntries(groups.map((g) => [g.line, g.recommended && g.options.some((o) => o.product.id === g.recommended!.id && passes(o)) ? g.recommended.id : null])),
   );
   const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
-  const chosen = groups.flatMap((g) => {
+  const chosen = left.flatMap((g) => {
     const o = g.options.find((x) => x.product.id === picked[g.line]);
     return o ? [{ line: g.line, o }] : [];
   });
   const total = Math.round(chosen.reduce((sum, x) => sum + x.o.total, 0) * 100) / 100;
-  const over = result.limit !== undefined && Math.round(total * 100) > Math.round(result.limit * 100);
+  const over = result.limit !== undefined && Math.round((spent + total) * 100) > Math.round(result.limit * 100);
   return (
     <section className="sheet" aria-live="polite" aria-labelledby="cart-title">
       <span className="step" id="cart-title">Choose one per item</span>
@@ -832,7 +854,9 @@ function CartChoose({ result, buying, onBuy, onEdit }: { result: ShopResult; buy
       {groups.map((g) => (
         <div key={g.line} role="group" aria-labelledby={`cart-item-${g.line}`}>
           <p className="step" id={`cart-item-${g.line}`}>{g.quantity > 1 ? `${g.quantity} × ` : ""}{cap(g.item)}</p>
-          {g.options.length === 0 ? (
+          {paid[g.line] ? (
+            <div className="flag good"><span className="mark ok" aria-hidden>✓</span><span>Paid {money(paid[g.line].amount)} for {paid[g.line].title}.</span></div>
+          ) : g.options.length === 0 ? (
             <p className="sub">Nothing matched your limits for this item, so it will be skipped.</p>
           ) : (
             <ul className="options">
@@ -853,15 +877,15 @@ function CartChoose({ result, buying, onBuy, onEdit }: { result: ShopResult; buy
               })}
             </ul>
           )}
-          {g.options.length > 0 && picked[g.line] === null && <p className="sub">Not buying {g.item}.</p>}
+          {!paid[g.line] && g.options.length > 0 && picked[g.line] === null && <p className="sub">Not buying {g.item}.</p>}
         </div>
       ))}
       <p className={over ? "alert" : "sub"} role={over ? "alert" : undefined}>
-        Together: {money(total)}{result.limit !== undefined ? ` of your ${money(result.limit)} limit` : ""}.{over ? " Choose cheaper options or skip an item." : ""}
+        Together: {money(spent + total)}{spent > 0 ? `, with the ${money(spent)} you already paid,` : ""}{result.limit !== undefined ? ` of your ${money(result.limit)} limit` : ""}.{over ? " Choose cheaper options or skip an item." : ""}
       </p>
       <button type="button" className="btn primary" disabled={buying || over || chosen.length === 0}
         onClick={() => onBuy(chosen.map((x) => ({ line: x.line, productId: x.o.product.id, anyway: !passes(x.o) })))}>
-        {buying ? "PayPal is holding…" : chosen.length === 0 ? "Select at least one" : `Buy ${chosen.length === groups.length ? "these" : `${chosen.length} of ${groups.length} items`} · ${money(total)}`}
+        {buying ? "PayPal is holding…" : chosen.length === 0 ? "Select at least one" : `Buy ${chosen.length === left.length ? (left.length === 1 ? "this" : "these") : `${chosen.length} of ${left.length} items`} · ${money(total)}`}
       </button>
       <p className="sub">PayPal holds the money only after you buy, and charges each item only if its rules check out.</p>
       {result.error && <p role="alert" className="alert">{result.error}</p>}

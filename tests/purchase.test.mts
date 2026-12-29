@@ -84,6 +84,8 @@ test("a cart is refused before any hold when together it's over the limit, an op
 function fakePayPal() {
   const answers = new Map<string, string>();
   const holds = new Map<string, { id: string; status: string; amount: { value: string } }>();
+  const captures = new Map<string, object>(); // by hold id
+  const lose = { capture: false, charged: true, reads: false }; // the answer to a charge gets lost, charged or not
   const json = (body: unknown) => new Response(typeof body === "string" ? body : JSON.stringify(body));
   const fetch = async (input: unknown, init: RequestInit = {}) => {
     const path = new URL(String(input)).pathname;
@@ -97,18 +99,25 @@ function fakePayPal() {
       holds.set(hold.id, hold);
       body = { id: `order-${holds.size}`, status: "COMPLETED", purchase_units: [{ payments: { authorizations: [hold] } }] };
     } else if (kind === "orders") {
-      body = { id, status: "COMPLETED", purchase_units: [{ payments: { authorizations: [holds.get(id.replace("order", "auth"))] } }] };
+      if (lose.reads) throw new TypeError("fetch failed");
+      const capture = captures.get(id.replace("order", "auth"));
+      body = { id, status: "COMPLETED", purchase_units: [{ payments: { authorizations: [holds.get(id.replace("order", "auth"))], captures: capture ? [capture] : [] } }] };
     } else {
       const hold = holds.get(id)!;
       if (action === "void") hold.status = "VOIDED";
-      if (action === "capture") hold.status = "CAPTURED";
-      body = action === "capture" ? { id: `capture-${id}`, status: "COMPLETED" } : hold;
+      if (action === "capture") {
+        if (lose.capture && !lose.charged) throw new TypeError("fetch failed");
+        hold.status = "CAPTURED";
+        captures.set(id, { id: `capture-${id}`, status: "COMPLETED", amount: hold.amount });
+        if (lose.capture) throw new TypeError("fetch failed");
+      }
+      body = action === "capture" ? captures.get(id) : hold;
     }
     const text = JSON.stringify(body);
     if (requestId) answers.set(requestId, text);
     return json(text);
   };
-  return { fetch: fetch as typeof globalThis.fetch, holds };
+  return { fetch: fetch as typeof globalThis.fetch, holds, lose };
 }
 
 async function buyer(t: { mock: { method: typeof import("node:test").mock.method } }, c: Candidate) {
@@ -124,7 +133,7 @@ async function buyer(t: { mock: { method: typeof import("node:test").mock.method
     candidates: [c], recommended: { id: "p", reason: "", by: "code" as const },
   };
   type Bought = { outcome?: string; error?: string; proof_id?: string; paypal: { authorizationId: string } };
-  return { holds: paypal.holds, buy: async () => (await purchase(choice, "p")).body as Bought };
+  return { holds: paypal.holds, lose: paypal.lose, buy: async () => (await purchase(choice, "p")).body as Bought };
 }
 
 test("an item the shopper declined can be chosen again: PayPal places a new hold that can be charged", async (t) => {
@@ -157,7 +166,7 @@ test("an item the shopper declined can be chosen again: PayPal places a new hold
 test("a repeated request for an item that was already charged never places a second hold", async (t) => {
   const { holds, buy } = await buyer(t, option("checked"));
   assert.equal((await buy()).outcome, "bought");
-  assert.match((await buy()).error ?? "", /CAPTURED/);
+  assert.match((await buy()).error ?? "", /already paid/);
   assert.equal(holds.size, 1);
 });
 
@@ -174,4 +183,77 @@ test("the same product chosen for two cart items gets two holds, one per item", 
   }, [{ line: 0, productId: "p" }, { line: 1, productId: "p" }]);
   assert.equal(cart.status, 200, JSON.stringify(cart.body));
   assert.equal(holds.size, 2);
+});
+
+// Running shoes and socks under one $120 approval, bought over several tries.
+async function cartBuyer(t: Parameters<typeof buyer>[0], socksOption: Partial<Candidate> = {}) {
+  const at = (id: string, price: number, extra: Partial<Candidate> = {}): Candidate => ({ ...option("checked"), ...extra, product: { ...product, id, title: id, price } as CatalogProduct });
+  const { holds, lose } = await buyer(t, option("checked"));
+  const { sealApproval } = await import("../lib/approval.ts");
+  const { purchaseCart } = await import("../lib/purchase.ts");
+  const m: Mandate = { ...mandate, checkout: { ...mandate.checkout, line_items: [{ description: "running shoes", quantity: 1, source_phrase: null }, { description: "socks", quantity: 1, source_phrase: null }] } };
+  const group = (line: number, candidates: Candidate[]) => ({ line, funnel: [], shortlist: [], candidates, recommended: null });
+  const choice = {
+    approval: sealApproval({ mandate: m, approved_at: "2026-11-07T17:00:00Z" }), search_source: "cart", funnel: [], shortlist: [], candidates: [],
+    recommended: { id: "", reason: "", by: "code" as const },
+    groups: [group(0, [at("shoes", 80), at("other shoes", 30)]), group(1, [at("socks", 30, socksOption), at("wool socks", 50)])],
+  };
+  type Item = { outcome?: string; error?: string; paypal?: { authorizationId: string } };
+  const buy = async (...picks: [number, string][]) => {
+    const r = await purchaseCart(choice, picks.map(([line, productId]) => ({ line, productId })));
+    return { status: r.status, ...(r.body as { error?: string; items?: Item[] }) };
+  };
+  return { holds, lose, buy };
+}
+
+test("one approval pays for each item once: another option for a paid item is refused before any hold", async (t) => {
+  const { holds, buy } = await cartBuyer(t);
+  assert.equal((await buy([0, "other shoes"])).items?.[0].outcome, "bought");
+  const again = await buy([0, "shoes"]);
+  assert.equal(again.status, 400);
+  assert.match(again.error ?? "", /already paid for "running shoes"/);
+  assert.equal(holds.size, 1);
+});
+
+test("the limit covers everything bought under an approval, not each try on its own", async (t) => {
+  const { holds, buy } = await cartBuyer(t);
+  assert.equal((await buy([0, "shoes"])).items?.[0].outcome, "bought");
+  // $80 paid + $50 passes $120, though $50 alone doesn't.
+  const over = await buy([1, "wool socks"]);
+  assert.equal(over.status, 400);
+  assert.match(over.error ?? "", /already paid \$80\.00.*\$50\.00 more/);
+  assert.equal(holds.size, 1);
+  assert.equal((await buy([1, "socks"])).items?.[0].outcome, "bought", "$80 + $30 fits");
+});
+
+test("two requests at the same moment can't charge past the limit", async (t) => {
+  const { holds, buy } = await cartBuyer(t);
+  await Promise.all([buy([0, "shoes"]), buy([1, "wool socks"])]);
+  assert.equal([...holds.values()].filter((h) => h.status === "CAPTURED").length, 1);
+  assert.equal([...holds.values()].filter((h) => h.status === "CREATED").length, 0, "nothing stays held");
+});
+
+test("a charge whose answer got lost is reported as bought when PayPal says it went through", async (t) => {
+  const { lose, buy } = await cartBuyer(t);
+  lose.capture = true;
+  assert.equal((await buy([0, "shoes"])).items?.[0].outcome, "bought");
+});
+
+test("a charge that didn't happen releases the hold and leaves the limit free for another try", async (t) => {
+  const { holds, lose, buy } = await cartBuyer(t);
+  Object.assign(lose, { capture: true, charged: false });
+  assert.match((await buy([0, "shoes"])).items?.[0].error ?? "", /Nothing was charged/);
+  assert.equal([...holds.values()][0].status, "VOIDED");
+  lose.capture = false;
+  assert.equal((await buy([0, "shoes"])).items?.[0].outcome, "bought");
+});
+
+test("when PayPal can't say whether it charged, we don't say nothing was charged, and the item can't be bought again", async (t) => {
+  const { lose, buy } = await cartBuyer(t);
+  Object.assign(lose, { capture: true, reads: true });
+  const error = (await buy([0, "shoes"])).items?.[0].error ?? "";
+  assert.match(error, /didn't confirm/);
+  assert.doesNotMatch(error, /Nothing was charged/);
+  Object.assign(lose, { capture: false, reads: false });
+  assert.equal((await buy([0, "other shoes"])).status, 400);
 });

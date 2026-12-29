@@ -16,13 +16,14 @@ await db.applyMigrations("./netlify/database/migrations");
 const { allowRun, forgetOldRuns, PER_DAY, PER_VISITOR_PER_HOUR } = await import("../lib/guard.ts");
 const { ANSWER_MINUTES, expiredPending, settlePending, trackPending } = await import("../lib/pending.ts");
 const { eventsFor, recordEvent } = await import("../lib/webhook.ts");
+const { reserve, spentOn, unreserve } = await import("../lib/spent.ts");
 const { releaseExpiredHolds } = await import("../lib/hold.ts");
 
 const HOUR = 60 * 60 * 1000;
 const T0 = Date.parse("2026-12-22T12:00:00Z");
 const rows = async (table: string) => (await db.query<Record<string, unknown>>(`SELECT * FROM ${table}`)).rows;
 
-beforeEach(async () => { await db.exec("DELETE FROM pending_holds; DELETE FROM run_counts; DELETE FROM webhook_events;"); });
+beforeEach(async () => { await db.exec("DELETE FROM pending_holds; DELETE FROM run_counts; DELETE FROM webhook_events; DELETE FROM spending;"); });
 after(() => setImmediate(() => process.exit()));
 
 test("runs starting at the same moment can't slip past a visitor's limit", async () => {
@@ -50,6 +51,21 @@ test("old visitor counters are cleared; today's are kept", async () => {
   await allowRun("new", T0);
   await forgetOldRuns(T0);
   assert.equal((await rows("run_counts")).length, 2, "the new visitor and the day");
+});
+
+test("an approval's limit holds when items are charged at the same moment, and each item counts once", async () => {
+  const same = await Promise.all(Array.from({ length: 5 }, () => reserve("a", 0, 19.6, 70)));
+  assert.equal(same.filter(Boolean).length, 1);
+  const rest = await Promise.all([1, 2, 3].map((line) => reserve("a", line, 25.2, 70))); // two more fit exactly
+  assert.equal(rest.filter(Boolean).length, 2);
+  assert.equal((await spentOn("a")).total, 70);
+  assert.equal(await reserve("b", 0, 70, 70), true, "another approval isn't affected");
+
+  // A charge that didn't happen gives its amount back, once.
+  await unreserve("a", 0, 19.6);
+  await unreserve("a", 0, 19.6);
+  assert.equal((await spentOn("a")).total, 50.4);
+  assert.equal(await reserve("a", 0, 19.6, 70), true);
 });
 
 test("two sweeps at once release an expired hold only once; an answered one never", async () => {

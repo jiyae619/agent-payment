@@ -8,7 +8,7 @@ import { openApproval, seal } from "./approval.ts";
 import { levelName } from "./guesses.ts";
 import type { CatalogProduct } from "./catalog.ts";
 import { approvedQuantity, decide, type CheckResult, type Decision, type Proposal } from "./enforce.ts";
-import { captureHold, placeHold, readOrder, releaseHold } from "./hold.ts";
+import { placeHold, readOrder, releaseHold } from "./hold.ts";
 import { ANSWER_MINUTES, trackPending } from "./pending.ts";
 import { PayPalError } from "./paypal.ts";
 import { totalLine } from "./pick-core.ts";
@@ -17,6 +17,7 @@ import type { Mandate } from "./mandate.ts";
 import type { Policy } from "./policy.ts";
 import { buildProof, sealProof, type PayPalRecord, type ProofEvent } from "./proof.ts";
 import { isNamedItem, type FunnelStep } from "./shortlist.ts";
+import { approvalKey, chargeReserved, ChargeUnknown, reserve, spentOn } from "./spent.ts";
 
 export type Candidate = { product: CatalogProduct; checks: CheckResult[]; policy: Policy | null; final_sale: boolean; returns: Returns };
 // One item of a cart: the options checked for it and the one recommended.
@@ -64,6 +65,8 @@ export function canChooseAnyway(m: Mandate, c: Candidate, quantity: number, now 
   return decide(m, proposal, { now, held: total, cart_total: cartTotal }).action !== "void";
 }
 
+const ALREADY_PAID = "You already paid for this item, so it wasn't charged again. To buy another, start a new request.";
+
 export async function purchase(choice: Choice, productId: string, anyway = false): Promise<{ status: number; body: object }> {
   const approved = openApproval(choice.approval);
   const m = approved.mandate;
@@ -74,6 +77,8 @@ export async function purchase(choice: Choice, productId: string, anyway = false
   if (!c) return { status: 400, body: { error: "That option isn't one it checked. Please choose again." } };
   // How many: the quantity on this product's own line item in the approved rules, never another's.
   const quantity = approvedQuantity(m, c.product);
+  const spent = await spentOn(approvalKey(choice.approval));
+  if (spent.lines.includes(0)) return { status: 400, body: { error: ALREADY_PAID } };
   const fails = wontPass(m, c, quantity);
   const overriding = fails.length > 0 && anyway && canChooseAnyway(m, c, quantity);
   if (fails.length && !overriding) return { status: 400, body: { error: `This one can't pass your rules, so nothing was held. ${fails.join(" ")}` } };
@@ -101,8 +106,14 @@ export async function purchaseCart(choice: Choice, picks: { line: number; produc
     chosen.push({ group, c, quantity: approvedQuantity(m, c.product, p.line), anyway: p.anyway === true });
   }
   if (chosen.length === 0) return { status: 400, body: { error: "Choose at least one option." } };
-  const cartTotal = round(chosen.reduce((sum, x) => sum + round(x.c.product.price * x.quantity), 0));
+  // An earlier try may have bought part of this cart: those items are done, and what they cost counts.
+  const spent = await spentOn(approvalKey(choice.approval));
+  const paid = chosen.find((x) => spent.lines.includes(x.group.line));
+  if (paid) return { status: 400, body: { error: `You already paid for "${m.checkout.line_items[paid.group.line]?.description}", so nothing was held. Choose only the items you still need.` } };
+  const now = round(chosen.reduce((sum, x) => sum + round(x.c.product.price * x.quantity), 0));
+  const cartTotal = round(spent.total + now);
   if (Math.round(cartTotal * 100) > Math.round(max * 100)) {
+    if (spent.total > 0) return { status: 400, body: { error: `You already paid $${spent.total.toFixed(2)}, and these cost $${now.toFixed(2)} more. That passes your $${max} limit, so nothing was held. Choose cheaper options or fewer items.` } };
     return { status: 400, body: { error: `Together these cost $${cartTotal.toFixed(2)}, more than your $${max} limit, so nothing was held. Choose cheaper options or fewer items.` } };
   }
   const checked = chosen.map((x) => {
@@ -132,6 +143,7 @@ async function buyOne(a: {
 }): Promise<{ status: number; body: object }> {
   const { approved, max, vaultId, c, quantity, overriding, fails, line, cartTotal } = a;
   const m = approved.mandate;
+  const spending = approvalKey(a.approval);
   const { funnel, shortlist } = a.from;
   const rec = a.from.recommended;
   const recommended = rec?.id === c.product.id;
@@ -178,6 +190,7 @@ async function buyOne(a: {
       decision, paypal, events,
     });
 
+  let held: Awaited<ReturnType<typeof placeHold>> | null = null; // still to be charged, released or asked about
   try {
     let hold = await placeHold(vaultId, c.product.title, proposal.total, key, { proofId, note });
     // Released earlier (the shopper said don't buy, then chose it again): that hold is gone, so place a
@@ -188,22 +201,35 @@ async function buyOne(a: {
       proofId = `sa_${key}`;
       hold = await placeHold(vaultId, c.product.title, proposal.total, key, { proofId, note });
     }
+    if (hold.status === "CAPTURED") return { status: 400, body: { ...shown, error: ALREADY_PAID } };
+    held = hold;
     log(`PayPal held $${hold.amount.toFixed(2)} for "${c.product.title}".`);
     const decision = decide(m, proposal, { now: new Date(), held: hold.amount, cart_total: cartTotal });
     const paypal = { orderId: hold.orderId, authorizationId: hold.authorizationId, held: hold.amount };
     const ids: PayPalRecord = { order_id: hold.orderId, authorization_id: hold.authorizationId, held: hold.amount };
 
     if (decision.action === "capture") {
-      const capture = await captureHold(hold.authorizationId, decision.amount, max);
-      log(`Every check passed, so PayPal took $${capture.amount.toFixed(2)}.`);
-      const status = await readOrder(hold.orderId);
-      const proof = record(decision, { ...ids, capture_id: capture.captureId, captured: capture.amount, status: status.authorization ?? status.order });
+      if (!(await reserve(spending, line ?? 0, decision.amount, max))) {
+        // Another request under this approval got there first. If it paid for this item, it may be charging
+        // this very hold, so it's left to the sweep, which can't release a charged one. Else release it.
+        if ((await spentOn(spending)).lines.includes(line ?? 0)) await trackPending(hold.authorizationId);
+        else await releaseHold(hold.authorizationId);
+        held = null;
+        return { status: 400, body: { ...shown, error: "Another purchase under this approval was being made at the same time, so this one wasn't charged." } };
+      }
+      const capture = await chargeReserved(spending, line ?? 0, hold, decision.amount, max);
+      held = null;
+      log(`${overriding ? "You chose it anyway" : "Every check passed"}, so PayPal took $${capture.amount.toFixed(2)}.`);
+      // The money is taken: failing to read it back must not say otherwise.
+      const status = await readOrder(hold.orderId).catch(() => null);
+      const proof = record(decision, { ...ids, capture_id: capture.captureId, captured: capture.amount, status: status?.authorization ?? status?.order ?? capture.status });
       // The receipt can refund exactly this charge, and nothing else (sealed, like the approval).
       const refund = seal({ captureId: capture.captureId, orderId: hold.orderId, amount: capture.amount, proof });
       return { status: 200, body: { ...shown, outcome: "bought", decision, paypal: { ...paypal, ...capture, readBack: status }, proof, proof_seal: sealProof(proof), refund } };
     }
     if (decision.action === "void") {
       const released = await releaseHold(hold.authorizationId);
+      held = null;
       log(`PayPal released the hold: ${decision.reasons.map((r) => r.message).join(" ")}`);
       // Loop 2 (anonymous): which rules released it, at which store, and which requirement couldn't be checked.
       console.info(`[outcome] ${JSON.stringify({
@@ -211,8 +237,8 @@ async function buyOne(a: {
         rules: decision.reasons.map((r) => r.rule),
         unchecked: c.checks.filter((x) => x.verdict !== "checked").map((x) => ({ attr: x.attr, verdict: x.verdict })),
       })}`);
-      const status = await readOrder(hold.orderId);
-      const proof = record(decision, { ...ids, status: status.authorization ?? released.status });
+      const status = await readOrder(hold.orderId).catch(() => null);
+      const proof = record(decision, { ...ids, status: status?.authorization ?? released.status });
       return { status: 200, body: { ...shown, outcome: "released", decision, paypal: { ...paypal, status: released.status, readBack: status }, proof, proof_seal: sealProof(proof) } };
     }
     // Ask: the hold stays open while the shopper decides, for ANSWER_MINUTES at most. The answer route
@@ -223,15 +249,23 @@ async function buyOne(a: {
     const expires = await trackPending(hold.authorizationId).catch(async (err) => {
       console.error(`[purchase] couldn't record the unanswered hold ${hold.authorizationId}: ${(err as Error).message}`);
       await releaseHold(hold.authorizationId);
+      held = null;
       throw new Error("We couldn't save this question, so PayPal released the hold. Nothing was charged.");
     });
-    const pending = seal({ authorizationId: hold.authorizationId, orderId: hold.orderId, amount: proposal.total, limit: max, title: c.product.title, proof, expires_at: expires });
+    held = null;
+    const pending = seal({ spending, line: line ?? 0, authorizationId: hold.authorizationId, orderId: hold.orderId, amount: proposal.total, limit: max, title: c.product.title, proof, expires_at: expires });
     return { status: 200, body: { ...shown, outcome: "ask", decision, paypal, pending, proof_id: proofId, answer_minutes: ANSWER_MINUTES } };
   } catch (err) {
+    // Don't leave money held after a failure. If PayPal can't release it now, the sweep tries later.
+    if (held) {
+      const id = held.authorizationId;
+      await releaseHold(id).catch(() => trackPending(id)).catch((e) => console.error(`[purchase] hold ${id} left open: ${(e as Error).message}`));
+    }
+    if (err instanceof ChargeUnknown) return { status: 502, body: { ...shown, error: err.message } };
     if (err instanceof PayPalError) {
       console.error(`[purchase] ${err.message}`);
       const declined = JSON.stringify(err.body ?? "").includes("INSTRUMENT_DECLINED");
-      return { status: 502, body: { ...shown, error: declined ? "PayPal declined the saved account. Nothing was charged." : `PayPal didn't answer (${err.status}). Nothing was charged.` } };
+      return { status: 502, body: { ...shown, error: declined ? "PayPal declined the saved account. Nothing was charged." : `PayPal didn't answer${err.status ? ` (${err.status})` : ""}. Nothing was charged.` } };
     }
     return { status: 500, body: { ...shown, error: (err as Error).message } };
   }

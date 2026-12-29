@@ -9,13 +9,22 @@ const BASE = process.env.PAYPAL_API_BASE ?? "https://api-m.sandbox.paypal.com";
 
 let cached: { token: string; expiresAt: number } | null = null;
 
+// A connection that fails is PayPal not answering too (status 0), not a bug of ours.
+async function send(path: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(`${BASE}${path}`, init);
+  } catch (err) {
+    throw new PayPalError(path, 0, { cause: (err as Error).message });
+  }
+}
+
 async function oauth(form: string): Promise<Json> {
   const id = process.env.PAYPAL_CLIENT_ID;
   const secret = process.env.PAYPAL_CLIENT_SECRET;
   if (!id || !secret) {
     throw new Error("Missing PAYPAL_CLIENT_ID or PAYPAL_CLIENT_SECRET in .env.local");
   }
-  const res = await fetch(`${BASE}/v1/oauth2/token`, {
+  const res = await send("/v1/oauth2/token", {
     method: "POST",
     headers: {
       Authorization: `Basic ${Buffer.from(`${id}:${secret}`).toString("base64")}`,
@@ -23,8 +32,8 @@ async function oauth(form: string): Promise<Json> {
     },
     body: form,
   });
-  const data = await res.json();
-  if (!res.ok) throw new PayPalError("oauth2/token", res.status, data);
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data) throw new PayPalError("oauth2/token", res.status, data);
   return data;
 }
 
@@ -71,7 +80,7 @@ export async function paypal<T = Json>(
   opts: { requestId?: string } = {},
 ): Promise<T> {
   const token = await getAccessToken();
-  const res = await fetch(`${BASE}${path}`, {
+  const res = await send(path, {
     method,
     headers: {
       Authorization: `Bearer ${token}`,
@@ -84,7 +93,12 @@ export async function paypal<T = Json>(
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
-  const data = text ? JSON.parse(text) : {};
+  let data: Json = {};
+  try {
+    if (text) data = JSON.parse(text);
+  } catch {
+    throw new PayPalError(path, res.status, null); // an error page instead of an answer
+  }
   if (!res.ok) throw new PayPalError(path, res.status, data);
   return data as T;
 }
