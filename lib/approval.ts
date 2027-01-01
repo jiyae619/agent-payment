@@ -5,6 +5,7 @@
 // the saved PayPal account's id, which PayPal says to keep on the server. Plain code, no AI.
 
 import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { MEMORY_ID } from "./memory.ts";
 import { isLevel, type Level } from "./guesses.ts";
 import { Mandate } from "./mandate.ts";
 
@@ -54,9 +55,12 @@ export function unseal(token: string): unknown {
   }
 }
 
-export const sealApproval = (approval: Approval): string => seal(approval);
+export const RESTARTED = "The server restarted after you approved, so it can't tell what this approval already paid for. Check Your purchases, then press Edit request to approve again.";
+
+export const sealApproval = (approval: Approval): string => seal({ ...approval, memory: MEMORY_ID });
 
 export function openApproval(token: string): Approval {
-  const data = unseal(token) as { mandate: unknown; approved_at: unknown; level?: unknown };
+  const data = unseal(token) as { mandate: unknown; approved_at: unknown; level?: unknown; memory?: unknown };
+  if (data.memory !== MEMORY_ID) throw new ApprovalError(RESTARTED);
   return { mandate: Mandate.parse(data.mandate), approved_at: String(data.approved_at), level: isLevel(data.level) ? data.level : "allow" };
 }

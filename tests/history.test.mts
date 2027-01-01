@@ -30,6 +30,15 @@ test("a purchase is saved once, newest first, and its feedback updates it in pla
   assert.equal(loadHistory().find((e) => e.id === "B")?.rating, "wrong_item");
 });
 
+test("a receipt that comes a second time keeps the refund and rating the shopper already made", () => {
+  recordEntry(entry("A"));
+  updateEntry("A", { refunded: true, rating: "wrong_item" });
+  recordEntry(entry("A"));
+  const [again] = loadHistory();
+  assert.equal(again.refunded, true);
+  assert.equal(again.rating, "wrong_item");
+});
+
 test("history keeps at most 50 purchases", () => {
   for (let i = 0; i < 60; i++) recordEntry(entry(`id-${i}`));
   assert.equal(loadHistory().length, 50);

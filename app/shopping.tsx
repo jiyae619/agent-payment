@@ -591,10 +591,13 @@ function Picked({ result, busy, onAnswer, onEdit, onBack, tag = "", heading }: {
           {result.decision.checkins.map((c, i) => (
             <div key={i} className="flag"><span className="mark ask" aria-hidden>!</span><span>{c.message}</span></div>
           ))}
-          <p className="sub">
-            PayPal is holding {money(result.paypal?.held ?? amount)}. Not charged.
-            {result.answer_minutes ? ` Answer within ${result.answer_minutes} minutes, or this expires and nothing is charged.` : ""}
-          </p>
+          {/* After a failed answer, only the error below knows what happened to the hold. */}
+          {!result.error && (
+            <p className="sub">
+              PayPal is holding {money(result.paypal?.held ?? amount)}. Not charged.
+              {result.answer_minutes ? ` Answer within ${result.answer_minutes} minutes, or this expires and nothing is charged.` : ""}
+            </p>
+          )}
           <div className="btns">
             <button type="button" className="btn primary" disabled={busy !== null} onClick={() => onAnswer("pay")}>{busy === "pay" ? "Paying…" : `Pay ${money(result.paypal?.held ?? amount)}`}</button>
             <button type="button" className="btn secondary" disabled={busy !== null} onClick={() => onAnswer("dont")}>{busy === "dont" ? "Releasing…" : "Don't buy"}</button>
@@ -669,6 +672,7 @@ function Done({ result, tag = "" }: { result: ShopResult; tag?: string }) {
           <span>PayPal returned {money(result.refunded.amount)} to the PayPal that paid.</span>
         </div>
       )}
+      {result.message && <p className="sub">{result.message}</p>}
       <ul className="list">
         <li className="li"><span className="mark ok" aria-hidden>✓</span><span className="what">{asked ? "You said yes when it asked" : "Within your limit"}</span></li>
         {(result.checks ?? []).length > 0 && result.checks!.every((c) => c.verdict === "checked") && (

@@ -1,6 +1,6 @@
 // Turn exported server logs into draft eval cases and an operator to-do list (Loop 2).
 // Run: npm run feedback -- <log file> [--min-policy=2]
-//   The log file is the app's server output: the dev terminal locally, or Netlify's function logs.
+//   The log file is the app's server output: the dev terminal locally, or Render's log export.
 // Writes data/eval/feedback-<timestamp>.json (not committed: it can hold shoppers' own words).
 // Nothing is applied: a person reviews the cases, writes their `expect`, and adds them to the fixtures.
 

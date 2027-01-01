@@ -57,9 +57,11 @@ function save(list: HistoryEntry[]) {
   }
 }
 
-// Add or update one purchase (by PayPal order id), newest first.
+// Add or update one purchase (by PayPal order id), newest first. A receipt can come a second time, so
+// what the shopper did since (a refund, a rating) is kept.
 export function recordEntry(entry: HistoryEntry): HistoryEntry[] {
-  const list = [entry, ...loadHistory().filter((e) => e.id !== entry.id)];
+  const before = loadHistory();
+  const list = [{ ...before.find((e) => e.id === entry.id), ...entry }, ...before.filter((e) => e.id !== entry.id)];
   save(list);
   return list;
 }

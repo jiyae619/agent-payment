@@ -6,10 +6,11 @@ Built for the PayPal AI Hackathon. PayPal sandbox only: nothing real is ever cha
 
 ## Live demo
 
-**https://okay-pay.netlify.app** · interactive system map: [/how-it-works](https://okay-pay.netlify.app/how-it-works)
+**https://shopping-assistant-z5u2.onrender.com** · interactive system map: [/how-it-works](https://shopping-assistant-z5u2.onrender.com/how-it-works)
 
 - Runs on PayPal sandbox. Approve with the official PayPal button (JS SDK v6) and a sandbox PayPal login. Judges: the sandbox login is in the Devpost testing instructions. If the PayPal sign-in won't open, a small link uses a saved sandbox test account instead.
-- Refunds live in **Your purchases** (`/purchases`), the order list kept in the shopper's browser, not on the confirmation screen. An "asks you first" hold nobody answers expires after 30 minutes and is released when the next shopping request starts.
+- Refunds live in **Your purchases** (`/purchases`), the order list kept in the shopper's browser, not on the confirmation screen. An "asks you first" hold nobody answers expires after 30 minutes and is released when the next shopping request starts. If the server restarts first, it forgets the hold, which then stays until PayPal expires it.
+- Free Render instance: the first load can take up to a minute if the server was asleep.
 - A spend guard limits AI runs per visitor per hour and per day (`lib/guard.ts`).
 
 ### Try these
@@ -25,7 +26,7 @@ Type your own request too. A phrase the AI has to interpret, like "doesn't smell
 
 ## How it works
 
-The app runs one step per screen: **Ask → Approve → Shop → Choose → Pay**. The rule: **the AI recommends and explains; the shopper chooses; code decides whether PayPal may charge.** The [How it works](https://okay-pay.netlify.app/how-it-works) page plays four real runs (buys, asks first, stops itself, prompt-injection trap) through this pipeline.
+The app runs one step per screen: **Ask → Approve → Shop → Choose → Pay**. The rule: **the AI recommends and explains; the shopper chooses; code decides whether PayPal may charge.** The [How it works](https://shopping-assistant-z5u2.onrender.com/how-it-works) page plays four real runs (buys, asks first, stops itself, prompt-injection trap) through this pipeline.
 
 | # | Step | Who | Where |
 |---|---|---|---|
@@ -57,12 +58,12 @@ All money-moving calls are plain REST in `lib/paypal.ts` and `lib/hold.ts`; the 
 - **Saved account (Vault v3):** the server creates the setup token (`app/api/paypal/setup-token/route.ts`, `/v3/vault/setup-tokens`), then turns the approved one into a payment token (`/v3/vault/payment-tokens`) in `app/api/approve/route.ts`. The vault id is sealed into the approval and never sent to the browser. The fallback link uses a saved sandbox test account (`PAYPAL_DEMO_VAULT_ID`), after confirming it still exists.
 - **Hold:** `POST /v2/checkout/orders` with `intent: "AUTHORIZE"` and `payment_source.paypal.vault_id`, so no shopper login is needed per purchase (`vaultedHoldOrderBody` in `lib/paypal.ts`, `placeHold` in `lib/hold.ts`).
 - **Capture:** `captureHold` first reads the authorization, refuses unless its status is `CREATED`, and refuses any amount above `min(held, shopper's limit)`. PayPal itself allows capturing up to 115% of a hold; this code does not. Captures send `final_capture: true`.
-- **Void:** `releaseHold` voids the authorization, then reads it back. An "asks you first" hold nobody answers expires after 30 minutes and is voided when the next shopping request starts, and a late "Pay" can't charge it (`lib/pending.ts`).
+- **Void:** `releaseHold` voids the authorization, then reads it back. An "asks you first" hold nobody answers expires after 30 minutes and is voided when the next shopping request starts, and a late "Pay" can't charge it (`lib/pending.ts`). A server restart forgets unanswered holds; those stay until PayPal expires them.
 - **Refund:** `refundCapture` (`POST /v2/payments/captures/{id}/refund`) refuses unless the capture is `COMPLETED`; the refund is added to the proof record (`app/api/refund/route.ts`).
 - **Idempotency:** every money-moving POST sends `PayPal-Request-Id` from `stepRequestId(resource, step)`: stable per step on one resource, so a retried charge or release replays PayPal's first answer instead of acting twice. The hold's key is stable per approval + product.
-- **Proof ID on the order:** every hold sets `purchase_units[0].custom_id` to the proof record's id and puts the returns label plus anything not confirmed in the item description. [`/verify`](https://okay-pay.netlify.app/verify) lets a store or PayPal open a saved proof: it checks the seal, reads the PayPal order and confirms its `custom_id` matches, then shows the rules, quotes, level and timeline, never the shopper's own words (`app/api/proof/verify/route.ts`, `app/verify/`).
+- **Proof ID on the order:** every hold sets `purchase_units[0].custom_id` to the proof record's id and puts the returns label plus anything not confirmed in the item description. [`/verify`](https://shopping-assistant-z5u2.onrender.com/verify) lets a store or PayPal open a saved proof: it checks the seal, reads the PayPal order and confirms its `custom_id` matches, then shows the rules, quotes, level and timeline, never the shopper's own words (`app/api/proof/verify/route.ts`, `app/verify/`).
 - **Read-back:** the receipt shows `GET /v2/checkout/orders/{id}` as PayPal reports it, never assumed from our own calls.
-- **Webhooks (optional):** with `PAYPAL_WEBHOOK_ID` set, `app/api/paypal/webhook/route.ts` receives hold, void, capture and refund events. Each one is checked with PayPal's `POST /v1/notifications/verify-webhook-signature` before it is trusted, and a retried delivery counts once (`lib/webhook.ts`, `tests/webhook.test.mts`). `/verify` lists them as "PayPal told us directly". On Netlify, events are kept in Netlify Database (`lib/db.ts`); without it they live in memory and are lost when the server restarts. The read-back above works either way.
+- **Webhooks (optional):** with `PAYPAL_WEBHOOK_ID` set, `app/api/paypal/webhook/route.ts` receives hold, void, capture and refund events. Each one is checked with PayPal's `POST /v1/notifications/verify-webhook-signature` before it is trusted, and a retried delivery counts once (`lib/webhook.ts`, `tests/webhook.test.mts`). `/verify` lists them as "PayPal told us directly". Events live in memory and are lost when the server restarts or sleeps, unless a database is set (`lib/db.ts`). The read-back above works either way.
 - The vault id is set by the server, never by the model, and is left out of the shareable proof file.
 
 ## Model scorecard
@@ -130,7 +131,7 @@ Caveats, as recorded in the log: several prompt fixes were found on the same cas
 - **Idempotency:** a retried charge sends the same PayPal-Request-Id; charge and release never share one (`tests/paypal.test.mts`).
 - **The model can never set the payment account**; invented limits, added stores and an empty product list are all flagged on the readback (`tests/rules.test.mts`).
 - **Spend guard:** per-visitor hourly limit and a daily ceiling for the whole demo (`tests/guard.test.mts`).
-- **Unanswered holds expire:** an "asks you first" question expires after 30 minutes, the next shopping request releases its hold, and a late answer can't charge (`tests/pending.test.mts`).
+- **Unanswered holds expire:** an "asks you first" question expires after 30 minutes, the next shopping request releases its hold (unless the server restarted and forgot it), and a late answer can't charge (`tests/pending.test.mts`).
 - **The evals themselves:** scorers fail drafts that drop any instruction, answer keys score perfectly against themselves, and pass^k can't be inflated by a lost run (`tests/drafter-check.test.mts`, `tests/product-check-score.test.mts`, `tests/pick-score.test.mts`, `tests/pass-k.test.mts`).
 
 ## Feedback loop
@@ -178,21 +179,21 @@ Non-Claude models were compared through the Astropods AI Gateway in a container;
 
 ### Deploy
 
-The public demo runs on Netlify and deploys on every push to `main`. `netlify.toml` sets the build (`npm run build`, Node 24). The secrets above are set in the Netlify project's environment variables; none are stored in the repo. Netlify Database holds the state every server copy shares (`netlify/database/migrations/`, applied on deploy). Holds left unanswered for 30 minutes are released when the next shopping request starts, with no scheduled job: each run would wake the database, which uses Netlify credits. With real payments, add a scheduled release so a quiet day can't leave a customer's money held. The `/day1` bench is hidden in production.
+The public demo runs on Render as one server and deploys on every push to `main`. The secrets above are set in Render's environment variables; none are stored in the repo. Holds, run limits and what each approval has paid for live in memory, so a restart or sleep clears them. An approval from before a restart is refused, since the server can no longer tell what it paid for; the shopper approves again. Holds left unanswered for 30 minutes are released when the next shopping request starts; one forgotten in a restart stays until PayPal expires it. With real payments, use a permanent database and a scheduled release so a customer's money can't stay held. The code can also run on several short-lived servers with Netlify Database (`netlify.toml`, `netlify/database/migrations/`), which the demo doesn't use. The `/day1` bench is hidden in production.
 
 ### Keeping the demo up during judging
 
-- **Before submitting and again before Dec 1:** `npm run demo-check` checks the PayPal sandbox login, the demo PayPal account, Channel3 live search, the Anthropic key, the webhook id and the live site, without printing any secret. It reads `.env.local`, so it confirms your keys work; keep Netlify's values the same.
-- **No search backup on Netlify:** `data/catalog.json` isn't committed (check Channel3's terms first), so if Channel3 is down the demo finds nothing. Watch Channel3 credit before judging.
+- **Before submitting and again before Dec 1:** `npm run demo-check` checks the PayPal sandbox login, the demo PayPal account, Channel3 live search, the Anthropic key, the webhook id and the live site, without printing any secret. It reads `.env.local`, so it confirms your keys work; keep Render's values the same.
+- **No search backup on Render:** `data/catalog.json` isn't committed (check Channel3's terms first), so if Channel3 is down the demo finds nothing. Watch Channel3 credit before judging.
 - **Limits:** 12 runs per visitor per hour and 300 a day (`lib/guard.ts`), with a plain message when reached.
-- **Webhooks:** `DEMO_URL=https://okay-pay.netlify.app npm run register-webhook` registers the webhook on your PayPal sandbox app (it changes that app's settings) and prints `PAYPAL_WEBHOOK_ID` to set in Netlify (then redeploy).
+- **Webhooks:** `DEMO_URL=https://shopping-assistant-z5u2.onrender.com npm run register-webhook` registers the webhook on your PayPal sandbox app (it changes that app's settings) and prints `PAYPAL_WEBHOOK_ID` to set in Render.
 
 ## Built with
 
 - PayPal JS SDK v6 (PayPal button), Orders v2 (authorize, capture, void), Payments v2 (refund) and Vault v3 (sandbox)
 - Anthropic Claude: Sonnet 5 (drafter, checker), Haiku 5.5 (pick)
 - Channel3 product search
-- Next.js 16, Netlify (hosting, Database)
+- Next.js 16, Render
 
 Not affiliated with or endorsed by PayPal.
 

@@ -85,7 +85,8 @@ function fakePayPal() {
   const answers = new Map<string, string>();
   const holds = new Map<string, { id: string; status: string; amount: { value: string } }>();
   const captures = new Map<string, object>(); // by hold id
-  const lose = { capture: false, charged: true, reads: false }; // the answer to a charge gets lost, charged or not
+  // What goes wrong: the answer to a charge gets lost (charged or not), reads or releases fail, or PayPal declines.
+  const lose = { capture: false, charged: true, reads: false, status: false, voids: false, declined: false };
   const json = (body: unknown) => new Response(typeof body === "string" ? body : JSON.stringify(body));
   const fetch = async (input: unknown, init: RequestInit = {}) => {
     const path = new URL(String(input)).pathname;
@@ -104,11 +105,14 @@ function fakePayPal() {
       body = { id, status: "COMPLETED", purchase_units: [{ payments: { authorizations: [holds.get(id.replace("order", "auth"))], captures: capture ? [capture] : [] } }] };
     } else {
       const hold = holds.get(id)!;
+      if (!action && lose.status) throw new TypeError("fetch failed");
+      if (action === "void" && lose.voids) throw new TypeError("fetch failed");
+      if (action === "void" && hold.status !== "CREATED") return new Response("{}", { status: 422 }); // as the real one does
       if (action === "void") hold.status = "VOIDED";
       if (action === "capture") {
         if (lose.capture && !lose.charged) throw new TypeError("fetch failed");
-        hold.status = "CAPTURED";
-        captures.set(id, { id: `capture-${id}`, status: "COMPLETED", amount: hold.amount });
+        if (!lose.declined) hold.status = "CAPTURED";
+        captures.set(id, { id: `capture-${id}`, status: lose.declined ? "DECLINED" : "COMPLETED", amount: hold.amount });
         if (lose.capture) throw new TypeError("fetch failed");
       }
       body = action === "capture" ? captures.get(id) : hold;
@@ -132,7 +136,7 @@ async function buyer(t: { mock: { method: typeof import("node:test").mock.method
     approval: sealApproval({ mandate, approved_at: "2026-11-07T17:00:00Z" }), search_source: "live", funnel: [], shortlist: [],
     candidates: [c], recommended: { id: "p", reason: "", by: "code" as const },
   };
-  type Bought = { outcome?: string; error?: string; proof_id?: string; paypal: { authorizationId: string } };
+  type Bought = { outcome?: string; error?: string; proof_id?: string; pending?: string; refund?: string; paypal: { authorizationId: string } };
   return { holds: paypal.holds, lose: paypal.lose, buy: async () => (await purchase(choice, "p")).body as Bought };
 }
 
@@ -163,10 +167,14 @@ test("an item the shopper declined can be chosen again: PayPal places a new hold
   assert.equal(holds.get(last.paypal.authorizationId)?.status, "CAPTURED");
 });
 
-test("a repeated request for an item that was already charged never places a second hold", async (t) => {
+test("a repeated request for an item that was already charged returns its receipt and never places a second hold", async (t) => {
   const { holds, buy } = await buyer(t, option("checked"));
-  assert.equal((await buy()).outcome, "bought");
-  assert.match((await buy()).error ?? "", /already paid/);
+  const first = await buy();
+  assert.equal(first.outcome, "bought");
+  // The shopper may never have seen the first answer, and the receipt is the only way to refund.
+  const again = await buy();
+  assert.equal(again.outcome, "bought");
+  assert.equal(again.refund, first.refund);
   assert.equal(holds.size, 1);
 });
 
@@ -198,7 +206,7 @@ async function cartBuyer(t: Parameters<typeof buyer>[0], socksOption: Partial<Ca
     recommended: { id: "", reason: "", by: "code" as const },
     groups: [group(0, [at("shoes", 80), at("other shoes", 30)]), group(1, [at("socks", 30, socksOption), at("wool socks", 50)])],
   };
-  type Item = { outcome?: string; error?: string; paypal?: { authorizationId: string } };
+  type Item = { line: number; outcome?: string; error?: string; pick?: { product: { id: string } }; paypal?: { authorizationId: string } };
   const buy = async (...picks: [number, string][]) => {
     const r = await purchaseCart(choice, picks.map(([line, productId]) => ({ line, productId })));
     return { status: r.status, ...(r.body as { error?: string; items?: Item[] }) };
@@ -206,12 +214,11 @@ async function cartBuyer(t: Parameters<typeof buyer>[0], socksOption: Partial<Ca
   return { holds, lose, buy };
 }
 
-test("one approval pays for each item once: another option for a paid item is refused before any hold", async (t) => {
+test("one approval pays for each item once: another option for a paid item returns the first one's receipt", async (t) => {
   const { holds, buy } = await cartBuyer(t);
   assert.equal((await buy([0, "other shoes"])).items?.[0].outcome, "bought");
   const again = await buy([0, "shoes"]);
-  assert.equal(again.status, 400);
-  assert.match(again.error ?? "", /already paid for "running shoes"/);
+  assert.equal(again.items?.[0].pick?.product.id, "other shoes");
   assert.equal(holds.size, 1);
 });
 
@@ -256,4 +263,93 @@ test("when PayPal can't say whether it charged, we don't say nothing was charged
   assert.doesNotMatch(error, /Nothing was charged/);
   Object.assign(lose, { capture: false, reads: false });
   assert.equal((await buy([0, "other shoes"])).status, 400);
+});
+
+test("a cart whose answer got lost can be sent again: paid items come back with receipts and only the rest is bought", async (t) => {
+  const { holds, buy } = await cartBuyer(t);
+  await buy([0, "shoes"]);
+  const r = await buy([0, "shoes"], [1, "socks"]);
+  assert.deepEqual(r.items?.map((x) => [x.line, x.outcome]), [[0, "bought"], [1, "bought"]]);
+  assert.equal(holds.size, 2);
+});
+
+test("when PayPal can't say whether it charged but then releases the hold, no money moved and the item can be bought again", async (t) => {
+  const { holds, lose, buy } = await cartBuyer(t);
+  Object.assign(lose, { capture: true, charged: false, reads: true });
+  assert.match((await buy([0, "shoes"])).items?.[0].error ?? "", /hold was released\. Nothing was charged/);
+  assert.equal([...holds.values()][0].status, "VOIDED");
+  Object.assign(lose, { capture: false, reads: false });
+  assert.equal((await buy([0, "shoes"])).items?.[0].outcome, "bought");
+});
+
+test("a charge PayPal declines is never shown as bought, and the limit stays free", async (t) => {
+  const { lose, buy } = await cartBuyer(t);
+  lose.declined = true;
+  const item = (await buy([0, "shoes"])).items?.[0];
+  assert.equal(item?.outcome, undefined);
+  assert.match(item?.error ?? "", /declined/);
+  lose.declined = false;
+  assert.equal((await buy([0, "shoes"])).items?.[0].outcome, "bought");
+});
+
+test("a hold whose status can't be read is still released later, not left on the shopper's money", async (t) => {
+  const { expiredPending } = await import("../lib/pending.ts");
+  const { holds, lose, buy } = await buyer(t, option("checked"));
+  lose.status = true;
+  assert.ok((await buy()).error);
+  const [hold] = [...holds.values()];
+  assert.equal(hold.status, "CREATED");
+  assert.ok((await expiredPending(Date.now() + 31 * 60 * 1000)).includes(hold.id));
+});
+
+// A question ("it asks you first") and the shopper's answers to it.
+async function asked(t: Parameters<typeof buyer>[0]) {
+  const { answerPending } = await import("../lib/answer.ts");
+  const { holds, lose, buy } = await buyer(t, { ...option("checked"), final_sale: true });
+  const pending = (await buy()).pending!;
+  type Answer = { outcome?: string; error?: string; message?: string; refund?: string };
+  const answer = async (a: "pay" | "dont", sealed = pending) => (await answerPending(sealed, a)).body as Answer;
+  return { hold: [...holds.values()][0], lose, pending, answer };
+}
+
+test("pressing Pay again after the answer got lost returns the receipt, with the refund it's the only way to get", async (t) => {
+  const { answer } = await asked(t);
+  assert.equal((await answer("pay")).outcome, "bought");
+  for (const press of ["pay", "dont"] as const) {
+    const again = await answer(press);
+    assert.equal(again.outcome, "bought", again.error);
+    assert.ok(again.refund);
+    assert.match(again.message ?? "", /already paid/);
+  }
+});
+
+test("a paid question whose state PayPal can't read back never says nothing was charged", async (t) => {
+  const { answer, lose } = await asked(t);
+  await answer("pay");
+  lose.reads = true;
+  for (const press of ["pay", "dont"] as const) {
+    const { error } = await answer(press);
+    assert.ok(error);
+    assert.doesNotMatch(error, /Nothing was charged/);
+  }
+});
+
+test("Pay that PayPal never confirmed ends as released, and says so", async (t) => {
+  const { answer, hold, lose } = await asked(t);
+  Object.assign(lose, { capture: true, charged: false, reads: true });
+  const r = await answer("pay");
+  assert.equal(r.outcome, "released");
+  assert.match(r.message ?? "", /Nothing was charged/);
+  assert.equal(hold.status, "VOIDED");
+});
+
+test("after a restart the limit can't be checked, so an old approval buys nothing and an old question is released", async (t) => {
+  const { ApprovalError, openApproval, seal, unseal } = await import("../lib/approval.ts");
+  const { answer, hold, pending } = await asked(t);
+  const before = { memory: "the server before the restart" };
+  assert.throws(() => openApproval(seal({ mandate, approved_at: "2026-11-07T17:00:00Z", ...before })), (e) => e instanceof ApprovalError && /restarted/.test(e.message));
+  const r = await answer("pay", seal({ ...(unseal(pending) as object), ...before }));
+  assert.equal(r.outcome, "released");
+  assert.match(r.message ?? "", /restarted/);
+  assert.equal(hold.status, "VOIDED");
 });

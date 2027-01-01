@@ -15,9 +15,16 @@ export async function placeHold(vaultId: string, itemName: string, total: number
   });
   const auth = authorizationFrom(order);
   if (!auth?.id) throw new Error(`PayPal didn't place the hold (order status ${order.status}).`);
-  const now: Json = await paypal("GET", `/v2/payments/authorizations/${auth.id}`);
+  // Held, but its status can't be read: the sweep releases it unless a retry, which reuses it, settles it first.
+  const now: Json = await paypal("GET", `/v2/payments/authorizations/${auth.id}`).catch(async (err) => {
+    await trackPending(auth.id);
+    throw err;
+  });
   return { orderId: order.id, authorizationId: auth.id, amount: Number(auth.amount.value), status: String(now.status) };
 }
+
+// A capture PayPal refused is still a capture on the order, but no money moved.
+export const tookMoney = (captureStatus: string) => !["DECLINED", "FAILED"].includes(captureStatus);
 
 // Take the money. Refuses anything above what PayPal holds or the shopper's limit, and a hold
 // that's already been charged or released (a repeated request id would replay the old result).
@@ -34,6 +41,7 @@ export async function captureHold(authorizationId: string, amount: number, limit
     { amount: money(amount), final_capture: true },
     { requestId: stepRequestId(authorizationId, "capture") },
   );
+  if (!tookMoney(String(capture.status))) throw new Error("PayPal declined this charge. Nothing was charged.");
   return { captureId: String(capture.id), status: String(capture.status), amount };
 }
 

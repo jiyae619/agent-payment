@@ -17,7 +17,7 @@ export async function POST(request: Request) {
   }
   try {
     const { status, body: result } = Array.isArray(body.picks)
-      ? await purchaseCart(choice, body.picks.map((p: { line?: unknown; productId?: unknown; anyway?: unknown }) => ({ line: Number(p.line), productId: String(p.productId ?? ""), anyway: p.anyway === true })))
+      ? await purchaseCart(choice, body.picks.map((p: { line?: unknown; productId?: unknown; anyway?: unknown } | null) => ({ line: Number(p?.line), productId: String(p?.productId ?? ""), anyway: p?.anyway === true })))
       : await purchase(choice, String(body.productId ?? ""), body.anyway === true);
     return Response.json(result, { status });
   } catch (err) {
